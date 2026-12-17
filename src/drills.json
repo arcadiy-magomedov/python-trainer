@@ -1,0 +1,128 @@
+[
+  {
+    "skill": {"area":"Python fundamentals","topic":"Comprehensions","name":"Filter and transform"},
+    "drills":[
+      {
+        "id":"even-squares","title":"Even squares","family":"Selective mapping","arg":"nums",
+        "prompt":"Return a list of squares of the even integers, in input order. Keep duplicates.",
+        "hint":"Filter on n % 2 == 0 before squaring. Zero is even.",
+        "solution":"def solve(nums):\n    return [n * n for n in nums if n % 2 == 0]",
+        "why":"A comprehension keeps a simple filter and transformation together. Use a loop when the body needs multiple steps.",
+        "cases":[[[1,2,3,4],[4,16]],[[],[]],[[-4,0,2,2,-1],[16,0,4,4]],[[3,5],[]]]
+      },
+      {
+        "id":"clean-labels","title":"Clean labels","family":"Selective mapping","arg":"labels",
+        "prompt":"Strip each string, drop blank results and lowercase the rest. Return a list in the original order.",
+        "hint":"An empty string is false. You can strip in a generator before filtering.",
+        "solution":"def solve(labels):\n    cleaned = (s.strip() for s in labels)\n    return [s.lower() for s in cleaned if s]",
+        "why":"The generator strips each label once without building an intermediate list.",
+        "cases":[[[" Hi "," ","API"],["hi","api"]],[[],[]],[["\t","A B","A B",""],["a b","a b"]],[["  PyThOn\n"],["python"]]]
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Data structures","topic":"Dictionaries","name":"Aggregate by key"},
+    "drills":[
+      {
+        "id":"word-counts","title":"Word frequencies","family":"Frequency map","arg":"words",
+        "prompt":"Return a plain dictionary mapping each string to its count. Matching is case sensitive.",
+        "hint":"Start each missing key at zero, or use a counting collection.",
+        "solution":"from collections import Counter\n\ndef solve(words):\n    return dict(Counter(words))",
+        "why":"Counter names the counting operation directly. A loop with dict.get also works and is useful for custom increments.",
+        "cases":[[["a","b","a"],{"a":2,"b":1}],[[],{}],[["A","a",""],{"A":1,"a":1,"":1}],[["x","x","x"],{"x":3}]]
+      },
+      {
+        "id":"ledger","title":"Account balances","family":"Grouped sums","arg":"entries",
+        "prompt":"Each entry is [name, amount]. Return a dictionary of totals per name. Keep zero and negative balances.",
+        "hint":"Read the previous total with totals.get(name, 0).",
+        "solution":"def solve(entries):\n    totals = {}\n    for name, amount in entries:\n        totals[name] = totals.get(name, 0) + amount\n    return totals",
+        "why":"Unpacking names the fields and get supplies the starting value without a separate membership check.",
+        "cases":[[[["A",3],["B",1],["A",-2]],{"A":1,"B":1}],[[],{}],[[["X",-2],["Y",0]],{"X":-2,"Y":0}],[[["A",1],["A",-1]],{"A":0}]]
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Strings & text","topic":"Parsing","name":"Split structured text"},
+    "drills":[
+      {
+        "id":"headers","title":"Header fields","family":"Split once","arg":"lines",
+        "prompt":"Split each line at the first colon. Strip both fields and lowercase the key. Skip lines with no colon or a blank key. Return a dictionary where the last value wins, even if it is empty.",
+        "hint":"str.partition(':') always gives three pieces, even without a separator.",
+        "solution":"def solve(lines):\n    result = {}\n    for line in lines:\n        key, sep, value = line.partition(':')\n        if sep and key.strip():\n            result[key.strip().lower()] = value.strip()\n    return result",
+        "why":"partition preserves colons inside values and handles a missing delimiter without an exception.",
+        "cases":[[["Host: a","Port: 80"],{"host":"a","port":"80"}],[["bad"," : v"," A : x:y "],{"a":"x:y"}],[["A: 1","a:"],{"a":""}],[[],{}]]
+      },
+      {
+        "id":"domains","title":"Domain extraction","family":"Split once","arg":"addresses",
+        "prompt":"Return the lowercase suffix after the last @ in each string. Skip missing @ or empty suffixes. Preserve order. Inputs have no whitespace.",
+        "hint":"rpartition splits from the right; check the separator as well as the suffix.",
+        "solution":"def solve(addresses):\n    domains = []\n    for address in addresses:\n        _, sep, domain = address.rpartition('@')\n        if sep and domain:\n            domains.append(domain.lower())\n    return domains",
+        "why":"rpartition makes the last-delimiter rule explicit. It is not a full email validator.",
+        "cases":[[["a@EX.org","b@x.io"],["ex.org","x.io"]],[["x@y@Z","no","x@","@a"],["z","a"]],[[],[]],[["a@X","b@x"],["x","x"]]]
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Interview patterns","topic":"Hash lookup","name":"Track seen values"},
+    "drills":[
+      {
+        "id":"first-repeat","title":"First repeat","family":"Seen set","arg":"nums",
+        "prompt":"Return the first integer you encounter for a second time while scanning left to right. Return None if none repeat.",
+        "hint":"Check membership before adding the current value to a set.",
+        "solution":"def solve(nums):\n    seen = set()\n    for n in nums:\n        if n in seen:\n            return n\n        seen.add(n)\n    return None",
+        "why":"A set gives average constant-time membership, and an early return avoids scanning the rest.",
+        "cases":[[[1,2,2,1],2],[[],null],[[0,-1,0],0],[[2,4,6],null]]
+      },
+      {
+        "id":"pair","title":"Find a pair","family":"Complement lookup","arg":"data",
+        "prompt":"Given [numbers, target], return indices [i, j] with i < j and numbers[i] + numbers[j] == target. Prefer smallest j then smallest i. Return [] if absent.",
+        "hint":"Store the first index for each value. Look up target minus the current number before storing it.",
+        "solution":"def solve(data):\n    numbers, target = data\n    first = {}\n    for j, n in enumerate(numbers):\n        if target - n in first:\n            return [first[target - n], j]\n        first.setdefault(n, j)\n    return []",
+        "why":"setdefault keeps the earliest index. One pass trades extra memory for average linear time.",
+        "cases":[[[[2,7,11],9],[0,1]],[[[3],6],[]],[[[3,3],6],[0,1]],[[[1,1,3,4],4],[0,2]],[[[-1,0,5],5],[1,2]]]
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Data serialization","topic":"JSON","name":"Decode and validate"},
+    "drills":[
+      {
+        "id":"json-lines","title":"Import log records","family":"JSON lines","arg":"lines",
+        "prompt":"Given a list of JSON strings, return only decoded objects (dicts), in order. Skip malformed JSON and other types.",
+        "hint":"Use json.loads, catch json.JSONDecodeError, then check isinstance.",
+        "solution":"import json\n\ndef solve(lines):\n    records = []\n    for line in lines:\n        try:\n            value = json.loads(line)\n        except json.JSONDecodeError:\n            continue\n        if isinstance(value, dict):\n            records.append(value)\n    return records",
+        "why":"A narrow exception handler skips malformed records without hiding unrelated programming errors.",
+        "cases":[[["{\"x\":1}","bad"],[{"x":1}]],[["[]","null","{}","false"],[{}]],[[],[]],[["","{\"v\":2}","{\"v\":3}"],[{"v":2},{"v":3}]]]
+      },
+      {
+        "id":"json-names","title":"Read a response","family":"JSON fields","arg":"text",
+        "prompt":"Decode a valid JSON object. Return the string names from its users list of objects in order. Skip missing or non-string names. Missing users means an empty list.",
+        "hint":"Use get('users', []) and check the name type rather than its truthiness.",
+        "solution":"import json\n\ndef solve(text):\n    users = json.loads(text).get('users', [])\n    return [u['name'] for u in users if isinstance(u.get('name'), str)]",
+        "why":"get handles absent fields without treating the empty string as missing.",
+        "cases":[["{\"users\":[{\"name\":\"Ada\"}]}",["Ada"]],["{}",[]],["{\"users\":[{}, {\"name\":null},{\"name\":\"\"},{\"name\":9}]}",[""]],["{\"users\":[{\"name\":\"x\"},{\"name\":\"y\"}]}",["x","y"]]]
+      }
+    ]
+  },
+  {
+    "skill":{"area":"File system & I/O","topic":"pathlib","name":"Traverse files"},
+    "drills":[
+      {
+        "id":"text-paths","title":"Find text files","family":"Recursive search","arg":"root","files":true,
+        "prompt":"Given a directory path string, return sorted relative paths of all .txt files recursively (case sensitive). Use / separators. Examples show the directory tree as path: content.",
+        "hint":"Use Path(root).rglob('*'), filter files, then relative_to and as_posix.",
+        "solution":"from pathlib import Path\n\ndef solve(root):\n    base = Path(root)\n    return sorted(p.relative_to(base).as_posix()\n                  for p in base.rglob('*')\n                  if p.is_file() and p.suffix == '.txt')",
+        "why":"Path handles platform-specific paths. Convert to the requested format only at the output boundary.",
+        "cases":[[{"a.txt":"a","sub/b.txt":"b","x.csv":""},["a.txt","sub/b.txt"]],[{},[]],[{"d.txt/a.md":"","z.TXT":"","sub/deep/f.txt":""},["sub/deep/f.txt"]],[{"z.txt":"","b.txt":""},["b.txt","z.txt"]]]
+      },
+      {
+        "id":"log-errors","title":"Count log errors","family":"Recursive search","arg":"root","files":true,
+        "prompt":"Given a directory path string, count lines starting with 'ERROR ' in all UTF-8 .log files recursively (case sensitive). Examples show path: content.",
+        "hint":"Open each file with encoding='utf-8'. A boolean contributes 0 or 1 to sum.",
+        "solution":"from pathlib import Path\n\ndef solve(root):\n    total = 0\n    for path in Path(root).rglob('*'):\n        if path.is_file() and path.suffix == '.log':\n            with path.open(encoding='utf-8') as lines:\n                total += sum(s.startswith('ERROR ') for s in lines)\n    return total",
+        "why":"The context manager closes each file promptly and iteration avoids reading a whole log into memory.",
+        "cases":[[{"a.log":"INFO ok\nERROR failed\n","b.txt":"ERROR no"},1],[{},0],[{"sub/x.log":"ERROR a\nERROR b","y.log":" ERROR nope\nERROR"},2],[{"d.log/file.LOG":"ERROR no","a.log":"ERROR yes"},1]]
+      }
+    ]
+  }
+]

@@ -16,6 +16,14 @@ pub struct Drill {
     pub arg: String,
     #[serde(default)]
     pub files: bool,
+    #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub level: usize,
+    #[serde(default)]
+    pub prerequisites: Vec<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
     pub prompt: String,
     pub hint: String,
     pub solution: String,
@@ -35,13 +43,37 @@ impl Exercise {
     }
 }
 
+impl Drill {
+    pub fn kind(&self) -> &str {
+        if self.files { "files" } else { &self.adapter }
+    }
+}
+
 pub fn load() -> serde_json::Result<Vec<Exercise>> {
+    let mut items = seeds()?;
+    let count = items.len();
+    for i in 0..count {
+        for mode in crate::recipes::OFFLINE {
+            items.push(crate::recipes::variant(&items[i], mode));
+        }
+    }
+    Ok(items)
+}
+
+pub fn seeds() -> serde_json::Result<Vec<Exercise>> {
     #[derive(Deserialize)]
     struct Group {
         skill: Skill,
         drills: Vec<Drill>,
     }
-    let groups: Vec<Group> = serde_json::from_str(include_str!("drills.json"))?;
+
+    let mut groups: Vec<Group> = serde_json::from_str(include_str!("drills.json"))?;
+    groups.extend(serde_json::from_str::<Vec<Group>>(include_str!(
+        "practical.json"
+    ))?);
+    groups.extend(serde_json::from_str::<Vec<Group>>(include_str!(
+        "extended.json"
+    ))?);
     Ok(groups
         .into_iter()
         .flat_map(|group| {

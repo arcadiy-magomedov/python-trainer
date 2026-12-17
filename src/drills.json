@@ -50,7 +50,7 @@
         "hint":"str.partition(':') always gives three pieces, even without a separator.",
         "solution":"def solve(lines):\n    result = {}\n    for line in lines:\n        key, sep, value = line.partition(':')\n        if sep and key.strip():\n            result[key.strip().lower()] = value.strip()\n    return result",
         "why":"partition preserves colons inside values and handles a missing delimiter without an exception.",
-        "cases":[[["Host: a","Port: 80"],{"host":"a","port":"80"}],[["bad"," : v"," A : x:y "],{"a":"x:y"}],[["A: 1","a:"],{"a":""}],[[],{}]]
+        "cases":[[["Host: a","Port: 80"],{"host":"a","port":"80"}],[["bad"," : v"," A : x:y "],{"a":"x:y"}],[["A: 1","a:"],{"a":""}],[[],{}],[["a: Hello","X: y","z: 123"],{"a":"Hello","x":"y","z":"123"}]]
       },
       {
         "id":"domains","title":"Domain extraction","family":"Split once","arg":"addresses",

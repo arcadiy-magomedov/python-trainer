@@ -1,13 +1,41 @@
 use crate::catalog::Drill;
 use anyhow::{Context, Result, bail, ensure};
+use command_group::{CommandGroup, GroupChild};
 use std::{
     fs,
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 use tempfile::TempDir;
 
 pub type Checks = Vec<Option<String>>;
+pub const FILE_BREAK: &str = "\n\n# --- helpers.py ---\n";
+
+pub fn python() -> std::ffi::OsString {
+    let local = std::path::Path::new(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    });
+    if local.is_file()
+        && let Ok(path) = std::path::absolute(local)
+    {
+        return path.into_os_string();
+    }
+    "python".into()
+}
+
+pub fn available(kind: &str) -> bool {
+    let imports = match kind {
+        "api" => "from fastapi.testclient import TestClient; import httpx",
+        "sdk" => "from azure.storage.blob import ContainerClient",
+        _ => return true,
+    };
+    Command::new(python())
+        .args(["-I", "-c", imports])
+        .output()
+        .is_ok_and(|r| r.status.success())
+}
 
 #[derive(serde::Deserialize)]
 pub struct RunResult {
@@ -16,7 +44,8 @@ pub struct RunResult {
 }
 
 pub struct Run {
-    child: Child,
+    child: GroupChild,
+    expected_cases: usize,
     dir: TempDir,
     start: Instant,
     pub submission: Option<i64>,
@@ -31,21 +60,25 @@ impl Run {
             &drill.cases[..1]
         };
         let request = serde_json::json!({
-            "cases": cases, "files": drill.files, "sample": submission.is_none()
+            "cases": cases, "adapter":drill.kind(), "sample": submission.is_none()
         });
-        fs::write(dir.path().join("exercise.py"), source)?;
+        let (main, helpers) = source.split_once(FILE_BREAK).unwrap_or((source, ""));
+        fs::write(dir.path().join("exercise.py"), main)?;
+        fs::write(dir.path().join("helpers.py"), helpers)?;
         fs::write(dir.path().join("request.json"), request.to_string())?;
         fs::write(dir.path().join("check.py"), include_str!("check.py"))?;
-        let child = Command::new("python")
+        fs::write(dir.path().join("adapters.py"), include_str!("adapters.py"))?;
+        let child = Command::new(python())
             .args(["-I", "-B", "-X", "utf8", "check.py"])
             .current_dir(dir.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .group_spawn()
             .context("Could not start Python 3. Check that python is on PATH")?;
         Ok(Self {
             child,
+            expected_cases: cases.len(),
             dir,
             start: Instant::now(),
             submission,
@@ -59,7 +92,12 @@ impl Run {
                 "Python runner exited with {status}; check your Python installation"
             );
             let data = fs::read(self.dir.path().join("results.json"))?;
-            return Ok(Some(serde_json::from_slice(&data)?));
+            let result: RunResult = serde_json::from_slice(&data)?;
+            ensure!(
+                result.checks.len() == self.expected_cases && self.expected_cases > 0,
+                "Incomplete Python check results"
+            );
+            return Ok(Some(result));
         }
         if self.start.elapsed() > Duration::from_secs(5) {
             bail!("Timed out after 5 seconds. Check for an infinite loop.");
@@ -93,8 +131,19 @@ mod tests {
 
     #[test]
     fn offline_solutions_pass_and_cases_detect_wrong_answers() {
-        for exercise in catalog::load().unwrap() {
+        let api = available("api");
+        let sdk = available("sdk");
+        let mut all = catalog::load().unwrap();
+        for base in catalog::seeds().unwrap() {
+            for mode in crate::recipes::EXTRA {
+                all.push(crate::recipes::variant(&base, mode));
+            }
+        }
+        for exercise in all {
             let d = exercise.drill;
+            if d.kind() == "api" && !api || d.kind() == "sdk" && !sdk {
+                continue;
+            }
             assert!(d.cases.len() > 1);
             assert_eq!(
                 grade(&d, &d.solution, true),
@@ -102,11 +151,13 @@ mod tests {
                 "{}",
                 d.id
             );
-            assert!(
-                grade(&d, "def solve(x): return False", true)
-                    .iter()
-                    .any(Option::is_some)
-            );
+            if !d.id.contains(':') {
+                assert!(
+                    grade(&d, "def solve(*args): return False", true)
+                        .iter()
+                        .any(Option::is_some)
+                );
+            }
         }
     }
 

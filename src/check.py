@@ -1,9 +1,13 @@
 import json
 import reprlib
+import sys
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from runpy import run_path
+
+run_case = run_path("adapters.py")["run_case"]
 
 
 class SampleOutput(StringIO):
@@ -18,47 +22,44 @@ class SampleOutput(StringIO):
         return len(text)
 
 
-def check(source, arg, expected):
+def check(source, arg, expected, folder):
     scope = {"__name__": "exercise"}
+    sys.modules.pop("helpers", None)
     try:
         exec(compile(source, "exercise.py", "exec"), scope)
         if "solve" not in scope:
             return "Define a function named solve."
-        actual = scope["solve"](arg)
+        actual = run_case(request["adapter"], scope["solve"], arg, folder)
         if type(actual) is not type(expected) or actual != expected:
             return f"Expected {reprlib.repr(expected)}, got {reprlib.repr(actual)}"
     except BaseException as error:
         frames = traceback.extract_tb(error.__traceback__)
         frame = next(
-            (f for f in reversed(frames) if f.filename == "exercise.py"), None
+            (f for f in reversed(frames) if Path(f.filename).name in ("exercise.py", "helpers.py")), None
         )
         line = getattr(error, "lineno", None) or (frame.lineno if frame else "?")
         detail = str(error)
         if isinstance(error, AssertionError) and not detail and frame:
             detail = frame.line
-        return f"Line {line}: {type(error).__name__}: {detail}"[:400]
+        file = getattr(error, "filename", None) or (frame.filename if frame else "")
+        label = "helpers.py " if str(file).endswith("helpers.py") else ""
+        return f"{label}Line {line}: {type(error).__name__}: {detail}"[:400]
     return None
 
 
 base = Path.cwd()
+sys.path.insert(0, str(base))
 source = (base / "exercise.py").read_text(encoding="utf-8")
 request = json.loads((base / "request.json").read_text(encoding="utf-8"))
 results = []
 output = SampleOutput()
 for index, (arg, expected) in enumerate(request["cases"]):
-    if request["files"]:
-        tree = base / f"tree-{index}"
-        tree.mkdir()
-        for name, contents in arg.items():
-            path = tree / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents, encoding="utf-8")
-        arg = str(tree)
+    folder = base / f"tree-{index}"
     if request["sample"]:
         with redirect_stdout(output), redirect_stderr(output):
-            results.append(check(source, arg, expected))
+            results.append(check(source, arg, expected, folder))
     else:
-        results.append(check(source, arg, expected))
+        results.append(check(source, arg, expected, folder))
 (base / "results.json").write_text(
     json.dumps({"checks": results, "output": output.getvalue()}), encoding="utf-8"
 )

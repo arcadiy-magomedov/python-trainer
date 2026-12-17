@@ -1,5 +1,10 @@
 mod app;
 mod catalog;
+mod chat;
+mod coach;
+mod learning;
+mod recipes;
+mod reference;
 mod runner;
 mod store;
 #[cfg(test)]

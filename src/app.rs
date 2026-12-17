@@ -1,6 +1,9 @@
 use crate::{
     catalog::{self, Exercise},
-    runner::{Checks, Run},
+    chat::{Action, Chat},
+    coach::{Coach, Config},
+    learning::{self, Learning},
+    runner::{Checks, FILE_BREAK, Run},
     store::{Session, Stats, Store},
 };
 use anyhow::Result;
@@ -15,8 +18,17 @@ pub enum Screen {
     Menu,
     Browse,
     ConfirmReveal,
+    Reference,
     Solution,
     Details,
+    History,
+    Dashboard,
+    Coach,
+    Chat,
+    Recover,
+    Settings,
+    Export,
+    Discard,
 }
 
 pub struct App {
@@ -25,11 +37,23 @@ pub struct App {
     pub stats: Vec<Stats>,
     pub session: Session,
     pub editor: TextArea<'static>,
+    second: TextArea<'static>,
+    pub in_helpers: bool,
+    pub submitted: Option<String>,
     pub screen: Screen,
     pub selected: usize,
     pub message: String,
     pub run: Option<Run>,
     pub scroll: u16,
+    pub learning: Learning,
+    pub coach: Coach,
+    pub focus: Option<String>,
+    pub interview: bool,
+    pub history: String,
+    pub page: usize,
+    pub notice: String,
+    pub missing: Vec<String>,
+    pub chat: Option<Chat>,
     focused: bool,
     last_saved: Instant,
     dirty: bool,
@@ -48,6 +72,11 @@ fn editor(text: &str) -> TextArea<'static> {
     editor
 }
 
+fn buffers(source: &str) -> (TextArea<'static>, TextArea<'static>) {
+    let (main, helpers) = source.split_once(FILE_BREAK).unwrap_or((source, ""));
+    (editor(main), editor(helpers))
+}
+
 fn feedback(checks: &Checks) -> String {
     let passed = checks.iter().filter(|c| c.is_none()).count();
     let mut text = format!("{passed}/{} passed", checks.len());
@@ -62,22 +91,74 @@ fn feedback(checks: &Checks) -> String {
 
 impl App {
     pub fn new(mut db: Store) -> Result<Self> {
+        let config = if cfg!(test) {
+            Config {
+                budget: 0,
+                ..Config::default()
+            }
+        } else {
+            Config::read()?
+        };
+        let coach = Coach::new(&db, config)?;
         let mut items = catalog::load()?;
+        items.extend(db.variants()?);
+        let missing: Vec<String> = ["api", "sdk"]
+            .into_iter()
+            .filter(|kind| !crate::runner::available(kind))
+            .map(String::from)
+            .collect();
+        items.retain(|item| !missing.iter().any(|kind| kind == item.drill.kind()));
         let session = db.resume(&mut items)?;
         let stats = db.stats(&items)?;
-        let message = session
-            .last_result
-            .as_ref()
-            .map(feedback)
-            .unwrap_or_else(|| "Write solve, then F5 to check the example.".into());
+        let learning = db.learning()?;
+        let focus = db.get("focus")?.filter(|s| {
+            !s.is_empty()
+                && items.iter().any(|e| {
+                    (e.skill.area == *s || e.skill.name == *s)
+                        && !missing.iter().any(|kind| kind == e.drill.kind())
+                })
+        });
+        let interview =
+            db.get("interview")?.as_deref() == Some(&session.id.to_string()) && !session.solved;
+        let screen = if db.pending(session.id)?.is_some() {
+            Screen::Recover
+        } else {
+            Screen::Practice
+        };
+        let message = if missing
+            .iter()
+            .any(|kind| kind == items[session.index].drill.kind())
+        {
+            "Adapter unavailable. Install requirements.txt or press F3 for another drill.".into()
+        } else {
+            session
+                .last_result
+                .as_ref()
+                .map(feedback)
+                .unwrap_or_else(|| "Write solve, then F5 to check the example.".into())
+        };
+        let (editor, second) = buffers(&session.draft);
+        let submitted = db.last_submission(session.id)?.map(|p| p.code);
         Ok(Self {
+            editor,
+            second,
+            in_helpers: false,
+            submitted,
+            coach,
+            learning,
+            focus,
+            interview,
+            missing,
+            history: String::new(),
+            page: 0,
+            chat: None,
+            notice: String::new(),
             db,
             items,
             stats,
-            editor: editor(&session.draft),
             selected: session.index,
             session,
-            screen: Screen::Practice,
+            screen,
             message,
             run: None,
             scroll: 0,
@@ -102,8 +183,23 @@ impl App {
         total
     }
 
+    fn snapshot(&self) -> String {
+        let (main, helper) = if self.in_helpers {
+            (&self.second, &self.editor)
+        } else {
+            (&self.editor, &self.second)
+        };
+        let mut text = main.lines().join("\n");
+        let helpers = helper.lines().join("\n");
+        if !helpers.is_empty() {
+            text.push_str(FILE_BREAK);
+            text.push_str(&helpers);
+        }
+        text
+    }
+
     fn save(&mut self) -> Result<()> {
-        self.session.draft = self.editor.lines().join("\n");
+        self.session.draft = self.snapshot();
         self.db.save(&self.session)?;
         self.dirty = false;
         self.last_saved = Instant::now();
@@ -111,9 +207,14 @@ impl App {
     }
 
     fn begin(&mut self, index: usize) -> Result<()> {
+        self.ensure_available(index)?;
         self.save()?;
+        self.interview = false;
         self.session = self.db.begin(&self.items[index], index)?;
-        self.editor = editor(&self.session.draft);
+        self.chat = None;
+        (self.editor, self.second) = buffers(&self.session.draft);
+        self.in_helpers = false;
+        self.submitted = None;
         self.screen = Screen::Practice;
         self.message = if self.stats[index].shown > 0 {
             "Review: practice from memory. Repeats are not new skill evidence.".into()
@@ -121,26 +222,81 @@ impl App {
             "New drill. F5 runs the example; F6 submits all cases.".into()
         };
         self.stats = self.db.stats(&self.items)?;
+        self.learning = self.db.learning()?;
         Ok(())
     }
 
-    fn next(&self) -> usize {
-        // Return to a struggling skill after two intervening drills, preferring a new variant.
-        self.stats
-            .iter()
-            .enumerate()
-            .min_by_key(|(i, s)| {
-                let skill = self.skill_stats(*i);
-                let due = s.shown == 0
-                    && skill.graded > skill.unaided
-                    && self.session.id - skill.last_id >= 2;
-                (s.shown > 0, !due, skill.last_id, s.last_id)
-            })
-            .unwrap()
-            .0
+    fn advance(&mut self) -> Result<()> {
+        let (index, reason) = self
+            .learning
+            .select(
+                &self.items,
+                &self.stats,
+                self.session.id,
+                learning::now(),
+                self.focus.as_deref(),
+                self.coach.config.seed,
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!("No drills for this focus. Reset focus in the browser.")
+            })?;
+        self.begin(index)?;
+        self.message = reason.into();
+        Ok(())
+    }
+
+    pub fn remaining(&self) -> u64 {
+        (self.coach.config.interview_minutes * 60).saturating_sub(self.session.elapsed_ms / 1000)
+    }
+
+    fn end_interview(&mut self) -> Result<()> {
+        self.db.set("interview", "")?;
+        self.interview = false;
+        Ok(())
+    }
+
+    fn update_coach(&mut self) -> Result<()> {
+        let allow = !self.interview
+            && self.focused
+            && self.screen == Screen::Practice
+            && self.run.is_none();
+        if let Some(item) = self.coach.tick(
+            &self.db,
+            &self.items,
+            &self.stats,
+            self.session.index,
+            allow,
+        )? {
+            self.items.push(item);
+            self.stats.push(Stats::default());
+        }
+        Ok(())
     }
 
     pub fn tick(&mut self, elapsed: Duration) {
+        if let Some((thread, result)) = self.coach.poll_chat(&self.db) {
+            if let Some(chat) = &mut self.chat
+                && chat.thread == thread
+            {
+                chat.receive(result);
+                if self.screen == Screen::Chat {
+                    self.scroll = 0;
+                }
+            } else if let Err(err) = result {
+                self.coach.status = err.to_string();
+            }
+        }
+        if let Err(err) = self.update_coach() {
+            self.coach.failed(err);
+        }
+        if self.interview && self.remaining() == 0 && self.run.is_none() {
+            match self.end_interview() {
+                Ok(()) => {
+                    self.message = "Time is up. Interview ended; continue in practice mode.".into()
+                }
+                Err(err) => self.message = err.to_string(),
+            }
+        }
         if let Some(run) = &mut self.run {
             let result = run.poll();
             if matches!(result, Ok(None)) {
@@ -153,11 +309,11 @@ impl App {
                     self.message = feedback(&result.checks);
                     if let Some(id) = id {
                         if let Err(err) = self.db.finish(&mut self.session, id, result.checks) {
-                            self.message = format!("Result not saved: {err}. Submit again.");
+                            self.screen = Screen::Recover;
+                            self.message = format!("Result not saved: {err}. Retry or cancel.");
                         } else {
-                            match self.db.stats(&self.items) {
-                                Ok(stats) => self.stats = stats,
-                                Err(err) => self.message = format!("Stats unavailable: {err}"),
+                            if let Err(err) = self.refresh() {
+                                self.message = format!("Progress unavailable: {err}");
                             }
                         }
                     } else {
@@ -172,7 +328,12 @@ impl App {
                         }
                     }
                 }
-                Err(err) => self.message = format!("Not graded: {err:#}"),
+                Err(err) => {
+                    self.message = format!("Not graded: {err:#}");
+                    if let Err(err) = self.db.cancel(self.session.id) {
+                        self.message = format!("Recovery error: {err}");
+                    }
+                }
                 Ok(None) => unreachable!(),
             }
         } else if self.focused && self.screen == Screen::Practice && !self.session.solved {
@@ -191,10 +352,45 @@ impl App {
         }
     }
 
+    fn refresh(&mut self) -> Result<()> {
+        self.chat = None;
+        if self.interview {
+            self.end_interview()?;
+        }
+        self.stats = self.db.stats(&self.items)?;
+        self.learning = self.db.learning()?;
+        self.submitted = self.db.last_submission(self.session.id)?.map(|p| p.code);
+        if self.submitted.as_deref() != Some(self.snapshot().as_str()) {
+            self.message
+                .push_str("\nEarlier submission graded. Your later edits are preserved.");
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn ensure_available(&self, index: usize) -> Result<()> {
+        let kind = self.items[index].drill.kind();
+        anyhow::ensure!(
+            !self.missing.iter().any(|m| m == kind),
+            "Missing {kind} packages. Install requirements.txt and restart."
+        );
+        Ok(())
+    }
+
     pub fn event(&mut self, event: Event) -> bool {
         match event {
-            Event::FocusLost => self.focused = false,
+            Event::FocusLost => {
+                self.focused = false;
+                if let Err(err) = self.save() {
+                    self.message = format!("Draft not saved: {err}");
+                }
+            }
             Event::FocusGained => self.focused = true,
+            Event::Paste(text) if self.screen == Screen::Chat => {
+                if let Some(chat) = &mut self.chat {
+                    chat.input.insert_str(&text);
+                }
+            }
             Event::Paste(text) if self.editable() => {
                 self.session.pasted = true;
                 self.editor.insert_str(&text);
@@ -213,7 +409,28 @@ impl App {
     }
 
     fn editable(&self) -> bool {
-        self.screen == Screen::Practice && self.run.is_none() && !self.session.solved
+        self.screen == Screen::Practice && !self.session.solved
+    }
+
+    fn open_chat(&mut self, action: Action) -> Result<()> {
+        if self.chat.is_none() {
+            self.chat = Some(Chat::load(
+                &self.db,
+                self.session.id,
+                &self.current().drill,
+            )?);
+        }
+        let chat = self.chat.as_mut().expect("chat initialized above");
+        let question = chat.starter(action)?;
+        self.screen = Screen::Chat;
+        self.scroll = 0;
+        if let Some(question) = question
+            && self.coach.pending(chat.thread).is_none()
+            && let Err(err) = chat.send(&self.db, &mut self.session, &mut self.coach, question)
+        {
+            chat.error = err.to_string();
+        }
+        Ok(())
     }
 
     fn key(&mut self, key: KeyEvent) -> Result<bool> {
@@ -222,16 +439,145 @@ impl App {
             self.save()?;
             return Ok(true);
         }
-        if self.run.is_some() {
+        if self.run.is_some() && (matches!(key.code, Esc | F(_)) || ctrl && key.code == Char('n')) {
             if key.code == Esc {
                 self.run = None;
+                self.db.cancel(self.session.id)?;
                 self.message = "Cancelled. No grade recorded.".into();
             }
             return Ok(false);
         }
         match self.screen {
+            Screen::Recover => {
+                if key.code == Char('r') {
+                    self.ensure_available(self.session.index)?;
+                    if let Some((id, code)) = self.db.pending(self.session.id)? {
+                        self.run = Some(Run::start(&self.current().drill, &code, Some(id))?);
+                    }
+                    self.screen = Screen::Practice;
+                } else if key.code == Esc {
+                    self.db.cancel(self.session.id)?;
+                    self.screen = Screen::Practice;
+                }
+            }
+            Screen::Discard => match key.code {
+                Char('y') => return Ok(true),
+                _ => self.screen = Screen::Menu,
+            },
+            Screen::Export => self.screen = Screen::Menu,
+            Screen::Chat => {
+                let chat = self.chat.as_mut().expect("chat screen requires a thread");
+                match key.code {
+                    Esc | F(12) => {
+                        self.screen = Screen::Practice;
+                        self.scroll = 0;
+                    }
+                    PageUp => self.scroll = self.scroll.saturating_add(5),
+                    PageDown => self.scroll = self.scroll.saturating_sub(5),
+                    Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                        chat.input.insert_newline()
+                    }
+                    Enter => {
+                        let question = chat.input.lines().join("\n");
+                        match chat.send(&self.db, &mut self.session, &mut self.coach, &question) {
+                            Ok(()) => {
+                                chat.input = TextArea::default();
+                                self.scroll = 0;
+                            }
+                            Err(err) => chat.error = err.to_string(),
+                        }
+                    }
+                    _ => {
+                        chat.input.input(key);
+                    }
+                }
+            }
+            Screen::Coach => match key.code {
+                Esc => self.screen = Screen::Menu,
+                Char('t') => self.coach.toggle(&self.db)?,
+                Char('b') => self.coach.reset(&self.db)?,
+                Enter => self.open_chat(Action::Open)?,
+                Char('r') => self.open_chat(Action::Review)?,
+                Char('e') => self.open_chat(Action::Explain)?,
+                _ => self.move_scroll(key.code),
+            },
+            Screen::Dashboard | Screen::History | Screen::Settings => match key.code {
+                Esc => self.screen = Screen::Menu,
+                Left | Right if self.screen == Screen::History => {
+                    let offset = if key.code == Left {
+                        self.page.saturating_sub(1)
+                    } else {
+                        self.page + 1
+                    };
+                    if let Some(entry) = self.db.history(offset)? {
+                        self.history = entry;
+                        self.page = offset;
+                        self.scroll = 0;
+                    }
+                }
+                _ => self.move_scroll(key.code),
+            },
             Screen::Menu => {
+                if matches!(key.code, Up | Down | PageDown | PageUp | Home) {
+                    self.move_scroll(key.code);
+                    return Ok(false);
+                }
+                self.scroll = 0;
+                if self.interview
+                    && !matches!(key.code, Esc | Enter | Char('q' | 'i' | 'r' | 's' | 'd'))
+                {
+                    return Ok(false);
+                }
                 let action = match key.code {
+                    Char('a') => {
+                        self.screen = Screen::Dashboard;
+                        return Ok(false);
+                    }
+                    Char('c') => {
+                        self.screen = Screen::Coach;
+                        return Ok(false);
+                    }
+                    Char('g') => {
+                        self.screen = Screen::Settings;
+                        return Ok(false);
+                    }
+                    Char('l') => {
+                        self.history = self
+                            .db
+                            .history(0)?
+                            .unwrap_or_else(|| "No submissions yet".into());
+                        self.page = 0;
+                        self.screen = Screen::History;
+                        return Ok(false);
+                    }
+                    Char('x') => {
+                        let mut file = tempfile::Builder::new()
+                            .prefix("pytrain-")
+                            .suffix(".py")
+                            .tempfile()?;
+                        use std::io::Write;
+                        file.write_all(self.snapshot().as_bytes())?;
+                        self.notice = format!("Exported to {}", file.keep()?.1.display());
+                        self.screen = Screen::Export;
+                        return Ok(false);
+                    }
+                    Char('z') => {
+                        self.screen = Screen::Discard;
+                        return Ok(false);
+                    }
+                    Char('i') => {
+                        if self.interview {
+                            self.end_interview()?;
+                        } else {
+                            self.advance()?;
+                            self.db.set("interview", &self.session.id.to_string())?;
+                            self.interview = true;
+                            self.message =
+                                "Interview: submit to finish. No hints or reveals.".into();
+                        }
+                        self.screen = Screen::Practice;
+                        return Ok(false);
+                    }
                     Char('q') => {
                         self.save()?;
                         return Ok(true);
@@ -240,8 +586,10 @@ impl App {
                     Char('n') => F(3),
                     Char('r') => F(5),
                     Char('s') => F(6),
+                    Char('e') => F(10),
+                    Char('k') => F(1),
                     Char('h') => F(7),
-                    Char('i') => F(8),
+                    Char('v') => F(8),
                     Char('d') => F(4),
                     Esc | Enter => {
                         self.screen = Screen::Practice;
@@ -253,6 +601,44 @@ impl App {
                 self.action(action)?;
             }
             Screen::Browse => match key.code {
+                Left | Right => {
+                    let skill = &self.items[self.selected].skill;
+                    let mut skills = Vec::new();
+                    for (i, item) in self.items.iter().enumerate() {
+                        if !item.drill.id.contains(':')
+                            && skills
+                                .last()
+                                .is_none_or(|&j: &usize| self.items[j].skill != item.skill)
+                        {
+                            skills.push(i);
+                        }
+                    }
+                    if let Some(pos) = skills.iter().position(|&i| self.items[i].skill == *skill) {
+                        let step = if key.code == Right {
+                            1
+                        } else {
+                            skills.len() - 1
+                        };
+                        self.selected = skills[(pos + step) % skills.len()];
+                    }
+                }
+                Home => self.selected = 0,
+                End => self.selected = self.items.len() - 1,
+                PageUp => self.selected = self.selected.saturating_sub(10),
+                PageDown => self.selected = (self.selected + 10).min(self.items.len() - 1),
+                Char('a' | 's' | 'x') => {
+                    if key.code != Char('x') {
+                        self.ensure_available(self.selected)?;
+                    }
+                    let skill = &self.items[self.selected].skill;
+                    self.focus = match key.code {
+                        Char('s') => Some(skill.name.clone()),
+                        Char('a') => Some(skill.area.clone()),
+                        _ => None,
+                    };
+                    self.db.set("focus", self.focus.as_deref().unwrap_or(""))?;
+                    self.advance()?;
+                }
                 Esc => self.screen = Screen::Practice,
                 Up | Char('k') => {
                     self.selected = (self.selected + self.items.len() - 1) % self.items.len()
@@ -266,32 +652,40 @@ impl App {
                 Char('y') => {
                     self.session.revealed = true;
                     self.save()?;
+                    self.stats = self.db.stats(&self.items)?;
                     self.screen = Screen::Solution;
                 }
                 Esc | Char('n') => self.screen = Screen::Practice,
                 _ => {}
             },
-            Screen::Solution | Screen::Details => match key.code {
+            Screen::Solution | Screen::Details | Screen::Reference => match key.code {
+                F(1) if self.screen == Screen::Reference => self.screen = Screen::Practice,
                 Esc | Enter => {
                     if self.screen == Screen::Solution && !self.session.solved {
-                        self.editor = editor(&self.current().starter());
+                        (self.editor, self.second) = buffers(&self.current().starter());
+                        self.in_helpers = false;
                         self.message = "Rewrite from memory. This round is assisted.".into();
                         self.save()?;
                     }
                     self.screen = Screen::Practice;
                 }
-                Down => self.scroll = self.scroll.saturating_add(1),
-                Up => self.scroll = self.scroll.saturating_sub(1),
-                Home => self.scroll = 0,
-                _ => {}
+                _ => self.move_scroll(key.code),
             },
             Screen::Practice => match key.code {
                 Esc => {
-                    self.save()?;
+                    self.scroll = 0;
                     self.screen = Screen::Menu;
+                    self.notice.clear();
+                    if let Err(err) = self.save() {
+                        self.notice = format!("Draft not saved: {err}");
+                    }
+                }
+                F(9) => {
+                    std::mem::swap(&mut self.editor, &mut self.second);
+                    self.in_helpers = !self.in_helpers;
                 }
                 F(_) => self.action(key.code)?,
-                Enter if self.session.solved => self.begin(self.next())?,
+                Enter if self.session.solved => self.advance()?,
                 Char('n') if ctrl => self.action(F(4))?,
                 _ if self.editable() => {
                     if key.code == Enter {
@@ -319,28 +713,62 @@ impl App {
         Ok(false)
     }
 
+    fn move_scroll(&mut self, key: crossterm::event::KeyCode) {
+        match key {
+            Down => self.scroll = self.scroll.saturating_add(1),
+            Up => self.scroll = self.scroll.saturating_sub(1),
+            PageDown => self.scroll = self.scroll.saturating_add(8),
+            PageUp => self.scroll = self.scroll.saturating_sub(8),
+            Home => self.scroll = 0,
+            _ => {}
+        }
+    }
+
     fn action(&mut self, code: crossterm::event::KeyCode) -> Result<()> {
+        if self.interview && !matches!(code, F(4..=6)) {
+            return Ok(());
+        }
         self.save()?;
         self.scroll = 0;
         match code {
+            F(1) => {
+                self.db.use_reference(&mut self.session)?;
+                self.screen = Screen::Reference;
+            }
             F(2) => {
                 self.selected = self.session.index;
                 self.screen = Screen::Browse;
             }
-            F(3) => self.begin(self.next())?,
+            F(3) => self.advance()?,
             F(4) => self.screen = Screen::Details,
+            F(10) => self.open_chat(Action::Explain)?,
+            F(12) => self.open_chat(Action::Open)?,
             F(5) | F(6) if !self.session.solved => {
+                self.ensure_available(self.session.index)?;
                 let id = if code == F(6) {
                     Some(self.db.submit(&self.session)?)
                 } else {
                     None
                 };
-                self.run = Some(Run::start(&self.current().drill, &self.session.draft, id)?);
+                match Run::start(&self.current().drill, &self.session.draft, id) {
+                    Ok(run) => self.run = Some(run),
+                    Err(err) => {
+                        self.db.cancel(self.session.id)?;
+                        return Err(err);
+                    }
+                }
             }
             F(7) if !self.session.solved => {
                 self.session.hints += 1;
                 self.save()?;
-                self.message = format!("Hint: {}", self.current().drill.hint);
+                self.stats = self.db.stats(&self.items)?;
+                if self.session.hints > 1 {
+                    self.db.use_reference(&mut self.session)?;
+                    self.screen = Screen::Reference;
+                } else {
+                    self.message =
+                        format!("Hint: {} (F7 again: reference)", self.current().drill.hint);
+                }
             }
             F(8) if self.session.solved => self.screen = Screen::Solution,
             F(8) => self.screen = Screen::ConfirmReveal,

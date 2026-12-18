@@ -7,44 +7,85 @@ pub const OFFLINE: [&str; 10] = [
 ];
 pub const EXTRA: [&str; 3] = ["tail", "middle", "alternate"];
 
-fn transform(mode: &str) -> (&'static str, &'static str) {
+// Each rule describes a new list, never an additional return from solve().
+fn transform(mode: &str) -> (&'static str, &'static str, &'static str) {
     match mode {
-        "reverse" => ("reverse the sequence", "seq[::-1]"),
+        "reverse" => (
+            "Reverse order",
+            "Reverse the order of the list.",
+            "seq[::-1]",
+        ),
         "size" => (
-            "return a one-element list containing its length",
+            "Count items",
+            "Replace the list with [n], where n is its length. An empty list becomes [0].",
             "[len(seq)]",
         ),
-        "first" => ("keep only the first element, or [] if empty", "seq[:1]"),
-        "last" => ("keep only the last element, or [] if empty", "seq[-1:]"),
+        "first" => (
+            "First item only",
+            "Keep the first item in a one-item list. If the list is empty, use [].",
+            "seq[:1]",
+        ),
+        "last" => (
+            "Last item only",
+            "Keep the last item in a one-item list. If the list is empty, use [].",
+            "seq[-1:]",
+        ),
         "unique" => (
-            "drop duplicates, keeping first occurrences",
+            "Remove duplicates",
+            "Keep the first occurrence of each item and discard later copies. Preserve the original order.",
             "[v for i, v in enumerate(seq) if v not in seq[:i]]",
         ),
         "index" => (
-            "produce [zero-based index, value] pairs",
+            "Add indices",
+            "Replace each item with [index, item]. Start at index 0 and keep the same order.",
             "[[i, v] for i, v in enumerate(seq)]",
         ),
-        "odd" => ("keep only odd zero-based positions", "seq[1::2]"),
+        "odd" => (
+            "Odd indices only",
+            "Keep every other item starting with the second (indices 1, 3, 5, ...).",
+            "seq[1::2]",
+        ),
         "pairs" => (
-            "chunk into pairs, retaining a final singleton",
+            "Group in twos",
+            "Group consecutive items into two-item lists. If one is left over, put it in a one-item list.",
             "[seq[i:i+2] for i in range(0, len(seq), 2)]",
         ),
         "repeat" => (
-            "duplicate each element next to itself",
+            "Two copies of each item",
+            "Write each item twice in succession. For example, [1, 2] becomes [1, 1, 2, 2].",
             "[v for v in seq for _ in range(2)]",
         ),
         "rank" => (
-            "produce [remaining count after this element, value] pairs",
+            "Count items remaining",
+            "Replace each item with [number of items after it, item]. Keep the order. The last item's count is 0.",
             "[[len(seq)-1-i, v] for i, v in enumerate(seq)]",
         ),
-        "tail" => ("discard the first element", "seq[1:]"),
-        "middle" => ("drop both outer elements", "seq[1:-1]"),
+        "tail" => (
+            "Skip the first item",
+            "Remove the first item. With fewer than two items the result is [].",
+            "seq[1:]",
+        ),
+        "middle" => (
+            "Skip the first and last items",
+            "Remove the first and last items. With fewer than three items the result is [].",
+            "seq[1:-1]",
+        ),
         "alternate" => (
-            "keep even positions followed by odd positions (zero-based)",
+            "Even indices first",
+            "In one list, put items at even indices first, then items at odd indices. Start counting at 0 and keep the order within each group.",
             "seq[::2] + seq[1::2]",
         ),
         _ => unreachable!("only catalogued transformations are used"),
     }
+}
+
+pub fn operation_example(mode: &str) -> Option<String> {
+    if !OFFLINE.contains(&mode) && !EXTRA.contains(&mode) {
+        return None;
+    }
+    let input = [json!("a"), json!("b"), json!("a"), json!("c"), json!("d")];
+    let result = expected(&input, mode);
+    Some(format!("    {} -> {result}", json!(input)))
 }
 
 fn expected(seq: &[Value], mode: &str) -> Value {
@@ -89,15 +130,15 @@ fn expected(seq: &[Value], mode: &str) -> Value {
 pub fn variant(base: &Exercise, mode: &str) -> Exercise {
     let mut item = base.clone();
     let d = &mut item.drill;
-    let (instruction, expr) = transform(mode);
+    let (label, instruction, expr) = transform(mode);
     d.id = format!("{}:{mode}", d.id);
-    d.title = format!("{} / {mode}", d.title);
+    d.title = format!("{}: {label}", d.title);
     d.level = match mode {
         "reverse" | "size" | "first" | "tail" => 0,
         "last" | "unique" | "odd" | "middle" => 1,
         _ => 2,
     };
-    let (task, solution) = match d.kind() {
+    let (output, solution) = match d.kind() {
         "api" => {
             for (requests, results) in &mut d.cases {
                 let mut keys = std::collections::BTreeSet::new();
@@ -127,8 +168,10 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                     .unwrap()
                     .push(json!([200, expected(&seq, mode)]));
             }
-            (format!("Add GET /report: take sorted keys, {instruction} and return that list."),
-             d.solution.replace("    return app",&format!("    @app.get('/report')\n    def report():\n        seq = sorted(items)\n        return {expr}\n\n    return app")))
+            (
+                format!("Add GET /report. Start with the list of keys currently in the store, sorted alphabetically. {instruction} Respond with 200 and the resulting JSON list.\n{}",d.output),
+                d.solution.replace("    return app",&format!("    @app.get('/report')\n    def report():\n        seq = sorted(items)\n        return {expr}\n\n    return app"))
+            )
         }
         "csv" => {
             for (_, out) in &mut d.cases {
@@ -143,9 +186,16 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                         .map(|v| json!([v.to_string()])),
                 );
             }
+            let header = d.cases[0].1[0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join(",");
             (
                 format!(
-                    "Keep the header. For data rows (lists of strings), {instruction}. Write each resulting element as a single CSV field containing compact JSON (no spaces after separators)."
+                    "Work on the list of data rows only. {instruction}\nWrite a UTF-8 CSV to target. Use the header {header}. Each item in the final list becomes one row with ONE field: the item encoded as compact JSON (no spaces after commas or colons)."
                 ),
                 format!(
                     "import json\n{}\n    with open(target, newline='', encoding='utf-8') as f:\n        header, *seq = csv.reader(f)\n    with open(target, 'w', newline='', encoding='utf-8') as f:\n        out = csv.writer(f)\n        out.writerow(header)\n        for value in {expr}:\n            out.writerow([json.dumps(value, separators=(',', ':'), ensure_ascii=False)])",
@@ -156,16 +206,6 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
         _ => {
             let dict = d.cases[0].1.is_object();
             let scalar = !dict && !d.cases[0].1.is_array();
-            let (prepare, convert) = if dict {
-                ("Take the sorted keys of the result", "sorted(result)")
-            } else if scalar {
-                (
-                    "Collect the results for a batch of inputs in order",
-                    "[one(x) for x in batch]",
-                )
-            } else {
-                ("Take the resulting list", "result")
-            };
             let sdk = d.adapter == "sdk";
             let mut solution = d.solution.replacen("def solve(", "def one(", 1);
             if scalar && !d.files {
@@ -189,6 +229,8 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                     d.cases.push((json!(inputs), expected(&outputs, mode)));
                 }
                 d.arg = "batch".into();
+                d.prompt = "batch is a list of integer lists. For each inner list, scan left to right and take the first number you encounter twice, or None if nothing repeats. Collect one result per inner list, in order. Keep the None entries.".into();
+                d.hint="Start with a new set for each inner list. Check whether a number is in that set before adding it.".into();
                 solution.push_str("\n\ndef solve(batch):");
             } else if scalar {
                 for (fixture, out) in &mut d.cases {
@@ -202,7 +244,30 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                     paths.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
                     *out = json!([out, expected(&paths, mode)]);
                 }
-                d.prompt.push_str(&format!(" Also take sorted relative .log file paths using /, {instruction}. Return [count, transformed paths]."));
+                if mode == "size" {
+                    d.title = "Count error lines and log files".into();
+                    d.prompt.push_str(" Count all .log files too, including empty files and files with no errors.");
+                    d.output="Return [error_lines, [log_files]]. For three errors in one file plus one empty log, return [3, [2]].".into();
+                    d.hint = "Count each matching file once before reading its lines. Count matching lines separately.".into();
+                    d.solution = r#"from pathlib import Path
+
+def solve(root):
+    error_lines = log_files = 0
+    for path in Path(root).rglob('*'):
+        if not path.is_file() or path.suffix != '.log':
+            continue
+        log_files += 1
+        with path.open(encoding='utf-8') as lines:
+            error_lines += sum(line.startswith('ERROR ') for line in lines)
+    return [error_lines, [log_files]]"#
+                        .into();
+                    d.why = "Count files in the outer loop and lines in the inner loop. The number of files does not depend on their contents, so no sorting or second traversal is needed.".into();
+                    return item;
+                }
+                d.prompt.push_str(" Also list every .log file, including those with no errors. Sort the relative paths alphabetically and use '/' between folders.");
+                d.output = format!(
+                    "Apply this rule only to the paths: {instruction}\nReturn [total_error_lines, path_list]. The line count covers every .log file."
+                );
                 d.solution = format!(
                     "{solution}\n\ndef solve(root):\n    seq = sorted(p.relative_to(root).as_posix() for p in Path(root).rglob('*') if p.is_file() and p.suffix == '.log')\n    return [one(root), {expr}]"
                 );
@@ -229,12 +294,25 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                     solution.push_str("\n    if result is None:\n        return None");
                 }
             }
-            let suffix = if dict {
-                "Return [dictionary, transformed keys]."
+            let output = if dict && mode == "size" {
+                "Return [dictionary, [number_of_keys]]. Count distinct keys in the final dictionary, not input records.".into()
+            } else if dict {
+                format!(
+                    "Make a separate list of the dictionary's keys in alphabetical order. {instruction}\nReturn [dictionary, key_list]. Keep the dictionary unchanged."
+                )
             } else if sdk {
-                "Leave None unchanged."
+                format!(
+                    "On success, use the list of blob names. {instruction} Return the resulting list. If the retry also gets HTTP 503, return None instead."
+                )
             } else {
-                "Return the transformed list."
+                format!("{instruction} Return the resulting list.")
+            };
+            let convert = if dict {
+                "sorted(result)"
+            } else if scalar {
+                "[one(x) for x in batch]"
+            } else {
+                "result"
             };
             let result = if dict {
                 format!("[result, {expr}]")
@@ -242,14 +320,12 @@ pub fn variant(base: &Exercise, mode: &str) -> Exercise {
                 expr.into()
             };
             (
-                format!("{prepare}, then {instruction}. {suffix}"),
+                output,
                 format!("{solution}\n    seq = {convert}\n    return {result}"),
             )
         }
     };
-    d.prompt = format!("{} {}", d.prompt, task);
+    d.output = output;
     d.solution = solution;
-    d.why
-        .push_str(" Keep the core operation separate from formatting the final report.");
     item
 }

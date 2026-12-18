@@ -41,6 +41,7 @@ pub fn available(kind: &str) -> bool {
 pub struct RunResult {
     pub checks: Checks,
     pub output: String,
+    pub used: Vec<String>,
 }
 
 pub struct Run {
@@ -60,13 +61,15 @@ impl Run {
             &drill.cases[..1]
         };
         let request = serde_json::json!({
-            "cases": cases, "adapter":drill.kind(), "sample": submission.is_none()
+            "cases": cases, "adapter":drill.kind(), "exercise":drill.root(), "sample": submission.is_none(),
+            "targets": crate::vocabulary::APIS.iter().map(|a|a.name).collect::<Vec<_>>()
         });
         let (main, helpers) = source.split_once(FILE_BREAK).unwrap_or((source, ""));
         fs::write(dir.path().join("exercise.py"), main)?;
         fs::write(dir.path().join("helpers.py"), helpers)?;
         fs::write(dir.path().join("request.json"), request.to_string())?;
         fs::write(dir.path().join("check.py"), include_str!("check.py"))?;
+        fs::write(dir.path().join("usage.py"), include_str!("usage.py"))?;
         fs::write(dir.path().join("adapters.py"), include_str!("adapters.py"))?;
         let child = Command::new(python())
             .args(["-I", "-B", "-X", "utf8", "check.py"])
@@ -151,14 +154,38 @@ mod tests {
                 "{}",
                 d.id
             );
-            if !d.id.contains(':') {
+            if let Some(starter) = &d.starter {
                 assert!(
-                    grade(&d, "def solve(*args): return False", true)
+                    grade(&d, starter, true).iter().any(Option::is_some),
+                    "{} already passes",
+                    d.id
+                );
+            }
+            if !d.manual_only() {
+                assert!(
+                    grade(&d, "def solve(*args): return object()", true)
                         .iter()
                         .any(Option::is_some)
                 );
             }
         }
+    }
+
+    #[test]
+    fn log_size_counts_files_even_when_they_have_no_errors() {
+        let mut d = catalog::load()
+            .unwrap()
+            .into_iter()
+            .find(|item| item.drill.id == "log-errors:size")
+            .unwrap()
+            .drill;
+        assert!(d.prompt.contains("files with no errors"));
+        assert!(!d.prompt.contains("sorted"));
+        d.cases.push((
+            serde_json::json!({"quiet.log":"","sub/info.log":"INFO ok","ignore.LOG":"ERROR no"}),
+            serde_json::json!([0, [2]]),
+        ));
+        assert_eq!(grade(&d, &d.solution, true), vec![None; d.cases.len()]);
     }
 
     #[test]

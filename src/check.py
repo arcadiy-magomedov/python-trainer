@@ -8,6 +8,7 @@ from pathlib import Path
 from runpy import run_path
 
 run_case = run_path("adapters.py")["run_case"]
+Usage = run_path("usage.py")["Usage"]
 
 
 class SampleOutput(StringIO):
@@ -26,10 +27,14 @@ def check(source, arg, expected, folder):
     scope = {"__name__": "exercise"}
     sys.modules.pop("helpers", None)
     try:
-        exec(compile(source, "exercise.py", "exec"), scope)
+        usage.execute(source, "exercise.py", scope)
         if "solve" not in scope:
             return "Define a function named solve."
-        actual = run_case(request["adapter"], scope["solve"], arg, folder)
+        usage.active = True
+        try:
+            actual = run_case(request["adapter"], scope["solve"], arg, folder, request["exercise"])
+        finally:
+            usage.active = False
         if type(actual) is not type(expected) or actual != expected:
             return f"Expected {reprlib.repr(expected)}, got {reprlib.repr(actual)}"
     except BaseException as error:
@@ -51,6 +56,8 @@ base = Path.cwd()
 sys.path.insert(0, str(base))
 source = (base / "exercise.py").read_text(encoding="utf-8")
 request = json.loads((base / "request.json").read_text(encoding="utf-8"))
+usage = Usage(base, request["targets"])
+sys.meta_path.insert(0, usage)
 results = []
 output = SampleOutput()
 for index, (arg, expected) in enumerate(request["cases"]):
@@ -61,5 +68,6 @@ for index, (arg, expected) in enumerate(request["cases"]):
     else:
         results.append(check(source, arg, expected, folder))
 (base / "results.json").write_text(
-    json.dumps({"checks": results, "output": output.getvalue()}), encoding="utf-8"
+    json.dumps({"checks": results, "output": output.getvalue(), "used": sorted(usage.used)}),
+    encoding="utf-8",
 )

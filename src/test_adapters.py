@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from adapters import api, blobs, csv_report
+from adapters import api, blobs, csv_report, counterexample, concurrent
 
 
 def exercise(slug):
@@ -48,3 +48,26 @@ def test_csv_input_must_survive(tmp_path):
 
     with pytest.raises(AssertionError, match="input file"):
         csv_report(destructive, tmp_path / "case", [["name", "amount"]])
+
+
+def test_counterexamples_allow_different_witnesses():
+    assert counterexample("trap-average", [4, 5], 4)
+    assert counterexample("trap-average", [1, 8], 4)
+    with pytest.raises(AssertionError, match="exact average"):
+        counterexample("trap-average", [2, 6], 4)
+    with pytest.raises(AssertionError, match="integer"):
+        counterexample("trap-range", True, 1)
+
+
+def test_duplicate_downloads_fail_even_with_correct_results():
+    import asyncio
+
+    def redundant(fetch, keys):
+        async def run():
+            return await asyncio.gather(*(fetch(k) for k in keys))
+        return asyncio.run(run())
+
+    keys = ["a", "b", "a"]
+    assert concurrent(redundant, keys, "async-load") == ["row:a", "row:b", "row:a"]
+    with pytest.raises(AssertionError, match="distinct key"):
+        concurrent(redundant, keys, "fetch-once")

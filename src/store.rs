@@ -1,4 +1,5 @@
 use crate::learning::{Learning, Observation};
+use crate::vocabulary::{Goal, Vocabulary};
 use crate::{catalog::Exercise, runner::Checks};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -18,6 +19,8 @@ pub struct Submission {
 }
 
 pub struct Session {
+    pub goal: Goal,
+    pub used: Vec<String>,
     pub id: i64,
     pub index: usize,
     pub draft: String,
@@ -67,7 +70,7 @@ impl Stats {
 
     pub fn summary(&self) -> String {
         format!(
-            "Shown {}  Solved {}  Failed {}  First try {}/{}  Unaided first {}",
+            "Shown {}  Solved {}  Failed attempts {}  First try {}/{}  Unaided first passes {}",
             self.shown, self.solved, self.failures, self.first_passes, self.graded, self.unaided
         )
     }
@@ -130,6 +133,12 @@ impl Store {
             CREATE TABLE IF NOT EXISTS reference_use (
                 session INTEGER PRIMARY KEY REFERENCES sessions
             );
+            CREATE TABLE IF NOT EXISTS api_goals (
+                session INTEGER PRIMARY KEY REFERENCES sessions, goal TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS api_usage (
+                submission INTEGER PRIMARY KEY REFERENCES submissions, calls TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS pending (
                 session INTEGER PRIMARY KEY REFERENCES sessions, submission INTEGER REFERENCES submissions
             );
@@ -180,7 +189,7 @@ impl Store {
                 SELECT min(id) FROM submissions WHERE session=s.id AND passed IS NOT NULL
             ) ORDER BY s.id",
         )?;
-        let mut state = Learning::default();
+        let mut state = Learning::with_vocabulary(self.vocabulary()?);
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let e: Exercise = serde_json::from_str(&row.get::<_, String>(0)?)?;
@@ -196,6 +205,34 @@ impl Store {
             );
         }
         Ok(state)
+    }
+
+    fn vocabulary(&self) -> Result<Vocabulary> {
+        let mut vocabulary = Vocabulary::default();
+        let mut stmt=self.0.prepare(
+            "WITH problems AS (
+                SELECT version,substr(slug,1,instr(slug || ':', ':')-1) AS root FROM exercises
+             ), first_seen AS (
+                SELECT e.root, min(s.id) AS first_id FROM sessions s
+                JOIN problems e ON e.version=s.version GROUP BY e.root
+             )
+             SELECT s.id,g.goal,u.calls,a.passed,
+             e.slug=p.root AND s.id=f.first_id AND NOT a.assisted AND a.id=(SELECT min(id) FROM submissions WHERE session=s.id AND passed IS NOT NULL)
+             FROM api_usage u JOIN submissions a ON a.id=u.submission
+             JOIN sessions s ON s.id=a.session JOIN exercises e ON e.version=s.version
+             JOIN problems p ON p.version=s.version JOIN first_seen f ON f.root=p.root
+             LEFT JOIN api_goals g ON g.session=s.id ORDER BY a.id")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let goal: Goal = r
+                .get::<_, Option<String>>(1)?
+                .map(|v| serde_json::from_str(&v))
+                .transpose()?
+                .unwrap_or_default();
+            let used: Vec<String> = serde_json::from_str(&r.get::<_, String>(2)?)?;
+            vocabulary.record(r.get(0)?, &goal, &used, r.get(3)?, r.get(4)?);
+        }
+        Ok(vocabulary)
     }
 
     pub fn last_submission(&self, session: i64) -> Result<Option<Submission>> {
@@ -238,9 +275,10 @@ impl Store {
 
     pub fn history(&self, offset: usize) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT json_extract(e.content,'$.drill.title'), datetime(a.created,'unixepoch','localtime'),
-            a.code,a.passed,a.assisted,a.elapsed_ms,a.results,c.advice,s.hints,s.revealed
+        a.code,a.passed,a.assisted,a.elapsed_ms,a.results,c.advice,s.hints,s.revealed,u.calls
             FROM submissions a JOIN sessions s ON a.session=s.id JOIN exercises e ON e.version=s.version
-            LEFT JOIN coaching c ON c.submission=a.id WHERE a.passed IS NOT NULL ORDER BY a.id DESC LIMIT 1 OFFSET ?",
+            LEFT JOIN coaching c ON c.submission=a.id LEFT JOIN api_usage u ON u.submission=a.id
+            WHERE a.passed IS NOT NULL ORDER BY a.id DESC LIMIT 1 OFFSET ?",
             [offset],|row|{
                 let (title,date,code)=(row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?);
                 let status=if row.get::<_,bool>(3)?{"Passed"}else{"Failed"};
@@ -250,7 +288,8 @@ impl Store {
                 let advice=row.get::<_,Option<String>>(7)?.unwrap_or_default();
                 let hints=row.get::<_,u64>(8)?;
                 let revealed=row.get::<_,bool>(9)?;
-                Ok(format!("{title} | {date}\n{status} | {help} | {seconds}s | drill hints {hints} | revealed {revealed}\n\n{code}\n\n{errors}\n\n{advice}"))
+                let calls=row.get::<_,Option<String>>(10)?.map(|s|format!("\nObserved APIs: {s}")).unwrap_or_default();
+                Ok(format!("{title} | {date}\n{status} | {help} | {seconds}s | drill hints {hints} | revealed {revealed}{calls}\n\n{code}\n\n{errors}\n\n{advice}"))
             }).optional()?)
     }
 
@@ -278,7 +317,8 @@ impl Store {
                 .unwrap_or(items.len());
             if index == items.len() {
                 items.push(saved);
-            } else {
+            } else if !items[index].drill.same_contract(&saved.drill) {
+                // Use corrected instructions on resume only when the grading contract is unchanged.
                 items[index] = saved;
             }
             self.current(index)
@@ -288,6 +328,10 @@ impl Store {
     }
 
     pub fn begin(&mut self, item: &Exercise, index: usize) -> Result<Session> {
+        self.begin_goal(item, index, &Goal::default())
+    }
+
+    pub fn begin_goal(&mut self, item: &Exercise, index: usize, goal: &Goal) -> Result<Session> {
         let tx = self.0.transaction()?;
         let content = serde_json::to_string(item)?;
         tx.execute(
@@ -300,8 +344,28 @@ impl Store {
             SELECT version,1,? FROM exercises WHERE content=?",
             params![item.starter(), content],
         )?;
+        let session_id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO api_goals(session,goal) VALUES (?,?)",
+            params![session_id, serde_json::to_string(goal)?],
+        )?;
         tx.commit()?;
         self.current(index)
+    }
+
+    pub fn goal(&self, session: i64) -> Result<Goal> {
+        let raw = self
+            .0
+            .query_row(
+                "SELECT goal FROM api_goals WHERE session=?",
+                [session],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(raw
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or_default())
     }
 
     fn current(&self, index: usize) -> Result<Session> {
@@ -313,6 +377,8 @@ impl Store {
             [],
             |r| {
                 Ok(Session {
+                    goal: Goal::default(),
+                    used: Vec::new(),
                     index,
                     id: r.get(0)?,
                     draft: r.get(1)?,
@@ -331,6 +397,11 @@ impl Store {
             "SELECT results FROM submissions WHERE session=? AND passed IS NOT NULL ORDER BY id DESC LIMIT 1",
             [session.id], |r| r.get(0)).optional()?;
         session.last_result = result.map(|s| serde_json::from_str(&s)).transpose()?;
+        session.goal = self.goal(session.id)?;
+        if let Some(used)=self.0.query_row("SELECT u.calls FROM submissions a JOIN api_usage u ON u.submission=a.id WHERE a.session=? ORDER BY a.id DESC LIMIT 1",
+            [session.id],|r|r.get::<_,String>(0)).optional()? {
+            session.used=serde_json::from_str(&used)?;
+        }
         Ok(session)
     }
 
@@ -367,7 +438,13 @@ impl Store {
         Ok(id)
     }
 
-    pub fn finish(&mut self, s: &mut Session, submission: i64, checks: Checks) -> Result<()> {
+    pub fn finish(
+        &mut self,
+        s: &mut Session,
+        submission: i64,
+        checks: Checks,
+        used: Vec<String>,
+    ) -> Result<()> {
         let passed = checks.iter().all(Option::is_none);
         let tx = self.0.transaction()?;
         let updated = tx.execute(
@@ -376,12 +453,17 @@ impl Store {
             params![passed, serde_json::to_string(&checks)?, submission, s.id],
         )?;
         ensure!(updated == 1, "Submission already graded or not found");
+        tx.execute(
+            "INSERT INTO api_usage(submission,calls) VALUES (?,?)",
+            params![submission, serde_json::to_string(&used)?],
+        )?;
         tx.execute("DELETE FROM pending WHERE submission=?", [submission])?;
         if passed {
             tx.execute("UPDATE sessions SET solved=1 WHERE id=?", [s.id])?;
         }
         tx.commit()?;
         s.solved = passed;
+        s.used = used;
         s.attempts += 1;
         s.last_result = Some(checks);
         Ok(())
@@ -424,6 +506,29 @@ impl Store {
 mod tests {
     use super::*;
     use crate::catalog;
+
+    #[test]
+    fn resume_updates_instructions_without_changing_saved_checks_or_draft() -> Result<()> {
+        let mut db = Store::init(Connection::open_in_memory()?)?;
+        let mut items = catalog::load()?;
+        let index = items
+            .iter()
+            .position(|e| e.drill.id == "log-errors:size")
+            .unwrap();
+        let mut old = items[index].clone();
+        old.drill.prompt = "Old description".into();
+        let mut session = db.begin(&old, index)?;
+        session.draft = "work in progress".into();
+        db.save(&session)?;
+        let updated = items[index].drill.prompt.clone();
+        assert_eq!(db.resume(&mut items)?.draft, session.draft);
+        assert_eq!(items[index].drill.prompt, updated);
+        items[index].drill.cases.pop();
+        db.resume(&mut items)?;
+        assert_eq!(items[index].drill.cases, old.drill.cases);
+        assert_eq!(items[index].drill.prompt, old.drill.prompt);
+        Ok(())
+    }
 
     #[test]
     fn migration_failure_leaves_original_database_intact() -> Result<()> {
@@ -475,8 +580,8 @@ mod tests {
         s.revealed = true;
         db.save(&s)?;
         let id = db.submit(&s)?;
-        db.finish(&mut s, id, vec![Some("wrong".into())])?;
-        assert!(db.finish(&mut s, id, vec![None]).is_err());
+        db.finish(&mut s, id, vec![Some("wrong".into())], vec![])?;
+        assert!(db.finish(&mut s, id, vec![None], vec![]).is_err());
         drop(db);
         let mut db = open()?;
         let mut s = db.resume(&mut items)?;
@@ -484,7 +589,7 @@ mod tests {
         assert!(s.assisted());
         assert_eq!(s.attempts, 1);
         let retry = db.submit(&s)?;
-        db.finish(&mut s, retry, vec![None])?;
+        db.finish(&mut s, retry, vec![None], vec![])?;
         assert!(db.resume(&mut items)?.solved);
         let a = db.stats(&items)?[0];
         assert_eq!(
@@ -495,7 +600,7 @@ mod tests {
         next.hints = 1;
         db.save(&next)?;
         let id = db.submit(&next)?;
-        db.finish(&mut next, id, vec![None])?;
+        db.finish(&mut next, id, vec![None], vec![])?;
         let b = db.stats(&items)?[1];
         assert_eq!((b.first_passes, b.unaided), (1, 0));
         Ok(())

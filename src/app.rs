@@ -4,7 +4,8 @@ use crate::{
     coach::{Coach, Config},
     learning::{self, Learning},
     runner::{Checks, FILE_BREAK, Run},
-    store::{Session, Stats, Store},
+    store::{Session, Stats, Store, Thread},
+    vocabulary::{APIS, Goal, Mode},
 };
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode::*, KeyEvent, KeyEventKind, KeyModifiers};
@@ -23,6 +24,7 @@ pub enum Screen {
     Details,
     History,
     Dashboard,
+    Vocabulary,
     Coach,
     Chat,
     Recover,
@@ -42,6 +44,7 @@ pub struct App {
     pub submitted: Option<String>,
     pub screen: Screen,
     pub selected: usize,
+    pub api_index: usize,
     pub message: String,
     pub run: Option<Run>,
     pub scroll: u16,
@@ -92,16 +95,17 @@ fn feedback(checks: &Checks) -> String {
 impl App {
     pub fn new(mut db: Store) -> Result<Self> {
         let config = if cfg!(test) {
-            Config {
-                budget: 0,
-                ..Config::default()
-            }
+            let mut config = Config::default();
+            config.offline = true;
+            config
         } else {
             Config::read()?
         };
         let coach = Coach::new(&db, config)?;
         let mut items = catalog::load()?;
-        items.extend(db.variants()?);
+        for saved in db.variants()? {
+            catalog::restore_variant(&mut items, saved);
+        }
         let missing: Vec<String> = ["api", "sdk"]
             .into_iter()
             .filter(|kind| !crate::runner::available(kind))
@@ -129,13 +133,19 @@ impl App {
             .iter()
             .any(|kind| kind == items[session.index].drill.kind())
         {
-            "Adapter unavailable. Install requirements.txt or press F3 for another drill.".into()
+            "This drill needs extra Python packages. Install them from requirements.txt or press F3 to skip.".into()
+        } else if session.attempts == 0
+            && matches!(session.goal.mode, Mode::Discover | Mode::Rewrite)
+        {
+            session.goal.lesson()
         } else {
             session
                 .last_result
                 .as_ref()
                 .map(feedback)
-                .unwrap_or_else(|| "Write solve, then F5 to check the example.".into())
+                .unwrap_or_else(|| {
+                    "Complete solve(). F5 runs the example. F6 checks all cases.".into()
+                })
         };
         let (editor, second) = buffers(&session.draft);
         let submitted = db.last_submission(session.id)?.map(|p| p.code);
@@ -157,6 +167,7 @@ impl App {
             items,
             stats,
             selected: session.index,
+            api_index: 0,
             session,
             screen,
             message,
@@ -207,27 +218,33 @@ impl App {
     }
 
     fn begin(&mut self, index: usize) -> Result<()> {
+        self.start_goal(index, Goal::default())
+    }
+
+    fn start_goal(&mut self, index: usize, goal: Goal) -> Result<()> {
         self.ensure_available(index)?;
         self.save()?;
         self.interview = false;
-        self.session = self.db.begin(&self.items[index], index)?;
+        self.session = self.db.begin_goal(&self.items[index], index, &goal)?;
         self.chat = None;
         (self.editor, self.second) = buffers(&self.session.draft);
         self.in_helpers = false;
         self.submitted = None;
         self.screen = Screen::Practice;
-        self.message = if self.stats[index].shown > 0 {
+        self.message = if matches!(goal.mode, Mode::Discover | Mode::Rewrite) {
+            goal.lesson()
+        } else if self.stats[index].shown > 0 {
             "Review: practice from memory. Repeats are not new skill evidence.".into()
         } else {
-            "New drill. F5 runs the example; F6 submits all cases.".into()
+            "New drill. F5 runs the example. F6 checks all cases.".into()
         };
         self.stats = self.db.stats(&self.items)?;
         self.learning = self.db.learning()?;
         Ok(())
     }
 
-    fn advance(&mut self) -> Result<()> {
-        let (index, reason) = self
+    fn advance(&mut self, interview: bool) -> Result<()> {
+        let (index, reason, goal) = self
             .learning
             .select(
                 &self.items,
@@ -240,9 +257,71 @@ impl App {
             .ok_or_else(|| {
                 anyhow::anyhow!("No drills for this focus. Reset focus in the browser.")
             })?;
-        self.begin(index)?;
-        self.message = reason.into();
+        self.start_goal(index, if interview { Goal::default() } else { goal })?;
+        if !matches!(self.session.goal.mode, Mode::Discover | Mode::Rewrite) {
+            self.message = reason.into();
+        }
         Ok(())
+    }
+
+    pub fn rewrite(&self) -> Option<Goal> {
+        let s = &self.session;
+        if !s.solved || self.interview {
+            return None;
+        }
+        if s.goal.mode != Mode::Free {
+            return (!s.goal.met(&s.used)).then(|| Goal {
+                mode: Mode::Rewrite,
+                names: s.goal.names.clone(),
+            });
+        }
+        if self.current().drill.starter.is_some() || self.current().drill.kind() == "counterexample"
+        {
+            return None;
+        }
+        self.learning
+            .vocabulary
+            .alternative(&self.current().drill, &s.used)
+    }
+
+    fn practice_api(&mut self) -> Result<()> {
+        let api = &APIS[self.api_index];
+        let index = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                !e.drill.manual_only()
+                    && api.fits(&e.drill)
+                    && !self.missing.iter().any(|k| k == e.drill.kind())
+            })
+            .min_by_key(|(i, e)| {
+                (
+                    self.learning
+                        .last_problem
+                        .get(e.drill.root())
+                        .copied()
+                        .unwrap_or(0),
+                    e.drill.level,
+                    e.drill.starter.is_some(),
+                    self.stats[*i].last_id,
+                )
+            })
+            .map(|(i, _)| i)
+            .ok_or_else(|| {
+                anyhow::anyhow!("API unavailable. Install requirements.txt and restart.")
+            })?;
+        let mode = if self
+            .learning
+            .vocabulary
+            .get(api)
+            .is_some_and(|p| p.passes > 0)
+        {
+            Mode::Recall
+        } else {
+            Mode::Discover
+        };
+        self.start_goal(index, Goal::new(mode, &[api]))
     }
 
     pub fn remaining(&self) -> u64 {
@@ -267,18 +346,23 @@ impl App {
             self.session.index,
             allow,
         )? {
-            self.items.push(item);
-            self.stats.push(Stats::default());
+            catalog::restore_variant(&mut self.items, item);
         }
         Ok(())
     }
 
     pub fn tick(&mut self, elapsed: Duration) {
-        if let Some((thread, result)) = self.coach.poll_chat(&self.db) {
+        if let Some((thread, question, result)) = self.coach.poll_chat(&self.db) {
             if let Some(chat) = &mut self.chat
                 && chat.thread == thread
             {
-                chat.receive(result);
+                let result = result.and_then(|turn| {
+                    if thread == Thread::Practice(self.session.id) {
+                        self.db.use_reference(&mut self.session)?;
+                    }
+                    Ok(turn)
+                });
+                chat.receive(question, result);
                 if self.screen == Screen::Chat {
                     self.scroll = 0;
                 }
@@ -308,7 +392,10 @@ impl App {
                 Ok(Some(result)) => {
                     self.message = feedback(&result.checks);
                     if let Some(id) = id {
-                        if let Err(err) = self.db.finish(&mut self.session, id, result.checks) {
+                        if let Err(err) =
+                            self.db
+                                .finish(&mut self.session, id, result.checks, result.used)
+                        {
                             self.screen = Screen::Recover;
                             self.message = format!("Result not saved: {err}. Retry or cancel.");
                         } else {
@@ -372,7 +459,7 @@ impl App {
         let kind = self.items[index].drill.kind();
         anyhow::ensure!(
             !self.missing.iter().any(|m| m == kind),
-            "Missing {kind} packages. Install requirements.txt and restart."
+            "Missing {kind} packages. Install the packages in requirements.txt and restart."
         );
         Ok(())
     }
@@ -426,7 +513,7 @@ impl App {
         self.scroll = 0;
         if let Some(question) = question
             && self.coach.pending(chat.thread).is_none()
-            && let Err(err) = chat.send(&self.db, &mut self.session, &mut self.coach, question)
+            && let Err(err) = chat.send(&mut self.coach, question)
         {
             chat.error = err.to_string();
         }
@@ -439,7 +526,9 @@ impl App {
             self.save()?;
             return Ok(true);
         }
-        if self.run.is_some() && (matches!(key.code, Esc | F(_)) || ctrl && key.code == Char('n')) {
+        if self.run.is_some()
+            && (matches!(key.code, Esc | F(_)) || ctrl && matches!(key.code, Char('n' | 'p')))
+        {
             if key.code == Esc {
                 self.run = None;
                 self.db.cancel(self.session.id)?;
@@ -479,7 +568,7 @@ impl App {
                     }
                     Enter => {
                         let question = chat.input.lines().join("\n");
-                        match chat.send(&self.db, &mut self.session, &mut self.coach, &question) {
+                        match chat.send(&mut self.coach, &question) {
                             Ok(()) => {
                                 chat.input = TextArea::default();
                                 self.scroll = 0;
@@ -495,11 +584,22 @@ impl App {
             Screen::Coach => match key.code {
                 Esc => self.screen = Screen::Menu,
                 Char('t') => self.coach.toggle(&self.db)?,
-                Char('b') => self.coach.reset(&self.db)?,
                 Enter => self.open_chat(Action::Open)?,
                 Char('r') => self.open_chat(Action::Review)?,
                 Char('e') => self.open_chat(Action::Explain)?,
                 _ => self.move_scroll(key.code),
+            },
+            Screen::Vocabulary => match key.code {
+                Char('p') if ctrl => self.screen = Screen::Practice,
+                Esc | F(11) => self.screen = Screen::Practice,
+                Up => self.api_index = (self.api_index + APIS.len() - 1) % APIS.len(),
+                Down => self.api_index = (self.api_index + 1) % APIS.len(),
+                PageUp => self.api_index = self.api_index.saturating_sub(8),
+                PageDown => self.api_index = (self.api_index + 8).min(APIS.len() - 1),
+                Home => self.api_index = 0,
+                End => self.api_index = APIS.len() - 1,
+                Enter => self.practice_api()?,
+                _ => {}
             },
             Screen::Dashboard | Screen::History | Screen::Settings => match key.code {
                 Esc => self.screen = Screen::Menu,
@@ -569,7 +669,7 @@ impl App {
                         if self.interview {
                             self.end_interview()?;
                         } else {
-                            self.advance()?;
+                            self.advance(true)?;
                             self.db.set("interview", &self.session.id.to_string())?;
                             self.interview = true;
                             self.message =
@@ -588,6 +688,12 @@ impl App {
                     Char('s') => F(6),
                     Char('e') => F(10),
                     Char('k') => F(1),
+                    Char('p') => F(11),
+                    Char('w') if self.session.solved => {
+                        self.screen = Screen::Practice;
+                        self.start_rewrite()?;
+                        return Ok(false);
+                    }
                     Char('h') => F(7),
                     Char('v') => F(8),
                     Char('d') => F(4),
@@ -605,10 +711,10 @@ impl App {
                     let skill = &self.items[self.selected].skill;
                     let mut skills = Vec::new();
                     for (i, item) in self.items.iter().enumerate() {
-                        if !item.drill.id.contains(':')
-                            && skills
-                                .last()
-                                .is_none_or(|&j: &usize| self.items[j].skill != item.skill)
+                        if !item.drill.manual_only()
+                            && !skills
+                                .iter()
+                                .any(|&j: &usize| self.items[j].skill == item.skill)
                         {
                             skills.push(i);
                         }
@@ -637,7 +743,7 @@ impl App {
                         _ => None,
                     };
                     self.db.set("focus", self.focus.as_deref().unwrap_or(""))?;
-                    self.advance()?;
+                    self.advance(false)?;
                 }
                 Esc => self.screen = Screen::Practice,
                 Up | Char('k') => {
@@ -685,8 +791,18 @@ impl App {
                     self.in_helpers = !self.in_helpers;
                 }
                 F(_) => self.action(key.code)?,
-                Enter if self.session.solved => self.advance()?,
+                Enter if self.session.solved => {
+                    if self.session.goal.required()
+                        && let Some(goal) = self.rewrite()
+                    {
+                        self.start_goal(self.session.index, goal)?;
+                    } else {
+                        self.advance(false)?;
+                    }
+                }
+                Char('w') if self.session.solved => self.start_rewrite()?,
                 Char('n') if ctrl => self.action(F(4))?,
+                Char('p') if ctrl => self.action(F(11))?,
                 _ if self.editable() => {
                     if key.code == Enter {
                         let (row, col) = self.editor.cursor();
@@ -711,6 +827,13 @@ impl App {
             },
         }
         Ok(false)
+    }
+
+    fn start_rewrite(&mut self) -> Result<()> {
+        if let Some(goal) = self.rewrite() {
+            self.start_goal(self.session.index, goal)?;
+        }
+        Ok(())
     }
 
     fn move_scroll(&mut self, key: crossterm::event::KeyCode) {
@@ -739,7 +862,8 @@ impl App {
                 self.selected = self.session.index;
                 self.screen = Screen::Browse;
             }
-            F(3) => self.advance()?,
+            F(3) => self.advance(false)?,
+            F(11) => self.screen = Screen::Vocabulary,
             F(4) => self.screen = Screen::Details,
             F(10) => self.open_chat(Action::Explain)?,
             F(12) => self.open_chat(Action::Open)?,
@@ -765,9 +889,13 @@ impl App {
                 if self.session.hints > 1 {
                     self.db.use_reference(&mut self.session)?;
                     self.screen = Screen::Reference;
+                } else if self.session.goal.required() {
+                    self.message = format!("{}\nF7 again: reference", self.session.goal.lesson());
                 } else {
-                    self.message =
-                        format!("Hint: {} (F7 again: reference)", self.current().drill.hint);
+                    self.message = format!(
+                        "Hint: {} (F7 again for the cheat sheet)",
+                        self.current().drill.hint
+                    );
                 }
             }
             F(8) if self.session.solved => self.screen = Screen::Solution,

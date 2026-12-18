@@ -1,26 +1,27 @@
 use crate::{
     catalog::Exercise,
     learning::now,
-    recipes,
     runner::Run,
     store::{Stats, Store, Thread},
 };
 use anyhow::{Context, Result, bail, ensure};
-use command_group::{CommandGroup, GroupChild};
+use command_group::CommandGroup;
 use serde::Deserialize;
 use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Stdio},
-    thread::{self, JoinHandle},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
     time::{Duration, Instant},
 };
-use tempfile::TempDir;
 
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    pub budget: usize,
+    pub offline: bool,
+    #[serde(rename = "budget")]
+    legacy_budget: Option<usize>,
     pub copilot: PathBuf,
     pub seed: u64,
     pub interview_minutes: u64,
@@ -29,7 +30,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            budget: 10,
+            offline: false,
+            legacy_budget: None,
             copilot: "copilot".into(),
             seed: 17,
             interview_minutes: 30,
@@ -38,6 +40,11 @@ impl Default for Config {
 }
 
 impl Config {
+    fn offline_only(&self) -> bool {
+        // Previously, zero was the documented way to force offline practice.
+        self.offline || self.legacy_budget == Some(0)
+    }
+
     pub fn read() -> Result<Self> {
         let path = dirs::config_dir()
             .context("No configuration directory")?
@@ -76,8 +83,69 @@ impl Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
-    variant: String,
+    input: serde_json::Value,
+    expected: serde_json::Value,
     scenario: String,
+}
+
+fn input_shape(id: &str) -> Option<&'static str> {
+    match id {
+        "even-squares" | "first-repeat" | "signal-gap" | "readings" => {
+            Some("a JSON array of 2 to 8 integers between -100 and 100")
+        }
+        "headers" | "domains" | "clean-labels" | "word-counts" | "runs" | "backstage"
+        | "incident" => Some("a JSON array of 2 to 8 strings, each at most 64 ASCII characters"),
+        "radio" => Some("a single string of at most 64 ASCII characters"),
+        _ => None,
+    }
+}
+
+impl Plan {
+    fn apply(self, base: &Exercise) -> Result<Exercise> {
+        let short = |v: &serde_json::Value| {
+            v.as_str().is_some_and(|s| {
+                s.len() <= 64
+                    && s.chars()
+                        .all(|c| !c.is_control() || c.is_ascii_whitespace())
+            })
+        };
+        let valid = match base.drill.id.as_str() {
+            "radio" => short(&self.input),
+            id => self.input.as_array().is_some_and(|xs| {
+                (2..=8).contains(&xs.len())
+                    && match id {
+                        "even-squares" | "first-repeat" | "signal-gap" | "readings" => xs
+                            .iter()
+                            .all(|v| v.as_i64().is_some_and(|n| (-100..=100).contains(&n))),
+                        _ => xs.iter().all(short),
+                    }
+            }),
+        };
+        ensure!(
+            valid,
+            "Invalid variation: wrong input shape for {}",
+            base.drill.id
+        );
+        ensure!(
+            self.scenario.len() <= 100
+                && !self.scenario.trim().is_empty()
+                && !self.scenario.contains(char::is_control),
+            "Invalid variation: expected a short single-line scenario"
+        );
+        ensure!(
+            self.expected.to_string().len() <= 1024,
+            "Invalid variation: oversized answer"
+        );
+        ensure!(
+            !base.drill.cases.iter().any(|(x, _)| x == &self.input),
+            "Duplicate variation"
+        );
+        let mut item = base.clone();
+        item.drill.cases.insert(0, (self.input, self.expected));
+        item.drill.origin = Some(format!("Copilot {}", now()));
+        item.drill.scenario = Some(self.scenario);
+        Ok(item)
+    }
 }
 
 fn parse(events: impl Read) -> Result<String> {
@@ -111,54 +179,133 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+const FLAGS: [&str; 5] = [
+    "--no-custom-instructions",
+    "--disable-builtin-mcps",
+    "--available-tools",
+    "--sync-session=off",
+    "--output-format",
+];
+
 struct Call {
-    process: GroupChild,
-    reader: Option<JoinHandle<Result<String>>>,
-    start: Instant,
-    _dir: TempDir,
+    result: Receiver<Result<String>>,
+    // Dropping this sender disconnects the worker and cancels its process group.
+    _lifetime: Sender<()>,
 }
 
 impl Call {
-    fn poll(&mut self) -> Result<Option<String>> {
-        ensure!(
-            self.start.elapsed() < Duration::from_secs(90),
-            "Copilot timed out"
-        );
-        let Some(status) = self.process.try_wait()? else {
-            return Ok(None);
-        };
-        ensure!(
-            status.success(),
-            "Copilot unavailable. Check login and connection."
-        );
-        let reader = self.reader.take().context("Response already read")?;
-        let answer = reader
-            .join()
-            .map_err(|_| anyhow::anyhow!("CLI reader stopped"))??;
-        ensure!(!answer.trim().is_empty(), "Copilot returned no response");
-        Ok(Some(answer))
+    fn start(path: PathBuf, checked: bool, prompt: String) -> Result<Self> {
+        let (reply, result) = mpsc::channel();
+        let (lifetime, commands) = mpsc::channel();
+        thread::Builder::new()
+            .name("copilot-call".into())
+            .spawn(move || {
+                let _ = reply.send(Self::run(path, checked, prompt, &commands));
+            })?;
+        Ok(Self {
+            result,
+            _lifetime: lifetime,
+        })
     }
-}
 
-impl Drop for Call {
-    fn drop(&mut self) {
-        if self.reader.is_some() {
-            let _ = self.process.kill();
-            let _ = self.process.wait();
+    fn run(
+        path: PathBuf,
+        checked: bool,
+        prompt: String,
+        commands: &Receiver<()>,
+    ) -> Result<String> {
+        let dir = tempfile::tempdir()?;
+        let command = || {
+            let mut cmd = Command::new(&path);
+            cmd.current_dir(dir.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            cmd
+        };
+        if !checked {
+            let output = run_process(command().arg("--help"), commands, |stream| {
+                let mut help = String::new();
+                stream.take(2_000_000).read_to_string(&mut help)?;
+                Ok(help)
+            })?;
+            ensure!(
+                FLAGS
+                    .iter()
+                    .all(|f| output.contains(f.split('=').next().unwrap_or(f))),
+                "Install GitHub Copilot CLI and sign in, or set PYTRAIN_COPILOT"
+            );
+        }
+        run_process(
+            command().args(FLAGS).args(["json", "-p", &prompt]),
+            commands,
+            parse,
+        )
+    }
+
+    fn poll(&self, checked: &mut bool) -> Result<Option<String>> {
+        match self.result.try_recv() {
+            Ok(result) => {
+                let answer = result?;
+                *checked = true;
+                Ok(Some(answer))
+            }
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => bail!("Copilot worker stopped"),
         }
     }
 }
 
+fn run_process(
+    command: &mut Command,
+    commands: &Receiver<()>,
+    read: impl FnOnce(std::process::ChildStdout) -> Result<String> + Send + 'static,
+) -> Result<String> {
+    ensure!(
+        !matches!(commands.try_recv(), Err(TryRecvError::Disconnected)),
+        "Cancelled"
+    );
+    let mut process = command
+        .group()
+        .kill_on_drop(true)
+        .spawn()
+        .context("Could not launch Copilot CLI")?;
+    let stream = process
+        .inner()
+        .stdout
+        .take()
+        .context("No CLI event stream")?;
+    let reader = thread::spawn(move || read(stream));
+    let start = Instant::now();
+    loop {
+        let timeout = start.elapsed() >= Duration::from_secs(90);
+        if timeout || matches!(commands.try_recv(), Err(TryRecvError::Disconnected)) {
+            let _ = process.kill();
+            let _ = process.wait();
+            bail!(if timeout {
+                "Copilot timed out"
+            } else {
+                "Cancelled"
+            });
+        }
+        if let Some(status) = process.try_wait()? {
+            ensure!(
+                status.success(),
+                "Copilot unavailable. Check login and connection."
+            );
+            let answer = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("CLI reader stopped"))??;
+            ensure!(!answer.trim().is_empty(), "Copilot returned no response");
+            return Ok(answer);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 enum Job {
-    Generate {
-        call: Call,
-        base: usize,
-        options: Vec<&'static str>,
-    },
-    Validate {
-        item: Box<Exercise>,
-        run: Run,
-    },
+    Generate { call: Call, base: usize },
+    Validate { item: Box<Exercise>, run: Run },
 }
 
 struct Pending {
@@ -171,7 +318,6 @@ pub struct Coach {
     pub config: Config,
     pub status: String,
     pending: Option<Pending>,
-    used: usize,
     failures: usize,
     enabled: bool,
     checked: bool,
@@ -180,15 +326,9 @@ pub struct Coach {
 
 impl Coach {
     pub fn new(db: &Store, config: Config) -> Result<Self> {
-        let used = db
-            .get("coach_used")?
-            .map(|s| s.parse())
-            .transpose()?
-            .unwrap_or(0);
-        let enabled = config.budget > 0 && db.get("offline")?.as_deref() != Some("yes");
+        let enabled = !config.offline_only() && db.get("offline")?.as_deref() != Some("yes");
         Ok(Self {
             config,
-            used,
             enabled,
             checked: false,
             failures: 0,
@@ -199,14 +339,14 @@ impl Coach {
     }
 
     pub fn label(&self) -> String {
-        format!(
-            "Copilot {}/{} calls | {}",
-            self.used, self.config.budget, self.status
-        )
+        format!("Copilot | {}", self.status)
     }
 
     pub fn toggle(&mut self, db: &Store) -> Result<()> {
-        ensure!(self.config.budget > 0, "Copilot disabled by settings.toml");
+        ensure!(
+            !self.config.offline_only(),
+            "Copilot disabled by settings.toml"
+        );
         self.job = None;
         self.pending = None;
         self.enabled = !self.enabled;
@@ -216,69 +356,16 @@ impl Coach {
         Ok(())
     }
 
-    pub fn reset(&mut self, db: &Store) -> Result<()> {
+    fn request(&self, prompt: &str) -> Result<Call> {
         ensure!(
-            self.job.is_none() && self.pending.is_none(),
-            "Wait for the current coach request"
+            !self.config.offline_only(),
+            "Copilot is offline in settings.toml"
         );
-        db.set("coach_used", "0")?;
-        self.used = 0;
-        self.failures = 0;
-        self.status = if self.enabled { "Ready" } else { "Offline" }.into();
-        Ok(())
-    }
-
-    fn request(&mut self, db: &Store, prompt: &str) -> Result<Call> {
         ensure!(
-            self.enabled && self.used < self.config.budget,
-            "Coach disabled or session budget exhausted"
+            self.enabled,
+            "Copilot is offline. Enable it with Esc > C > T from the editor."
         );
-        let dir = tempfile::tempdir()?;
-        let flags = [
-            "--no-custom-instructions",
-            "--disable-builtin-mcps",
-            "--available-tools",
-            "--sync-session=off",
-            "--output-format",
-        ];
-        if !self.checked {
-            let info = Command::new(&self.config.copilot)
-                .arg("--help")
-                .current_dir(dir.path())
-                .stdin(Stdio::null())
-                .output()?;
-            let help = String::from_utf8_lossy(&info.stdout);
-            ensure!(
-                info.status.success()
-                    && flags
-                        .iter()
-                        .all(|f| help.contains(f.split('=').next().unwrap_or(f))),
-                "Install GitHub Copilot CLI and sign in, or set PYTRAIN_COPILOT"
-            );
-            self.checked = true;
-        }
-        db.set("coach_used", &(self.used + 1).to_string())?;
-        self.used += 1;
-        let mut process = Command::new(&self.config.copilot)
-            .args(flags)
-            .args(["json", "-p", prompt])
-            .current_dir(dir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .group_spawn()?;
-        let stream = process
-            .inner()
-            .stdout
-            .take()
-            .context("No CLI event stream")?;
-        let reader = thread::spawn(move || parse(stream));
-        Ok(Call {
-            process,
-            reader: Some(reader),
-            start: Instant::now(),
-            _dir: dir,
-        })
+        Call::start(self.config.copilot.clone(), self.checked, prompt.to_owned())
     }
 
     pub fn pending(&self, thread: Thread) -> Option<&str> {
@@ -288,12 +375,12 @@ impl Coach {
             .map(|p| p.question.as_str())
     }
 
-    pub fn send(&mut self, db: &Store, thread: Thread, question: &str, prompt: &str) -> Result<()> {
+    pub fn send(&mut self, thread: Thread, question: &str, prompt: &str) -> Result<()> {
         ensure!(
             self.pending.is_none(),
             "Copilot is still answering. Your question is kept here."
         );
-        let call = self.request(db, prompt)?;
+        let call = self.request(prompt)?;
         self.pending = Some(Pending {
             thread,
             question: question.to_owned(),
@@ -302,16 +389,16 @@ impl Coach {
         Ok(())
     }
 
-    pub fn poll_chat(&mut self, db: &Store) -> Option<(Thread, Result<String>)> {
+    pub fn poll_chat(&mut self, db: &Store) -> Option<(Thread, String, Result<String>)> {
         let pending = self.pending.as_mut()?;
-        let answer = pending.call.poll().transpose()?;
+        let answer = pending.call.poll(&mut self.checked).transpose()?;
         let pending = self.pending.take()?;
         let result = answer.and_then(|answer| {
             let turn = format!("You: {}\n\nCopilot: {}", pending.question, clean(&answer));
             db.append_turn(pending.thread, &turn)?;
             Ok(turn)
         });
-        Some((pending.thread, result))
+        Some((pending.thread, pending.question, result))
     }
 
     pub fn tick(
@@ -330,6 +417,11 @@ impl Coach {
                             result.checks.iter().all(Option::is_none),
                             "Generated challenge failed local validation"
                         );
+                        if items[active].drill.id == item.drill.id {
+                            self.job = None;
+                            self.status = "Ready".into();
+                            return Ok(None);
+                        }
                         db.remember(item)?;
                         let item = *item.clone();
                         self.job = None;
@@ -338,31 +430,14 @@ impl Coach {
                         return Ok(Some(item));
                     }
                 }
-                Job::Generate {
-                    call,
-                    base,
-                    options,
-                } => {
-                    let Some(answer) = call.poll()? else {
+                Job::Generate { call, base } => {
+                    let Some(answer) = call.poll(&mut self.checked)? else {
                         return Ok(None);
                     };
-                    let plan: Plan =
-                        serde_json::from_str(answer.trim()).context("Invalid variation")?;
-                    let mode = plan.variant.as_str();
-                    ensure!(
-                        options.contains(&mode)
-                            && plan.scenario.len() <= 100
-                            && !plan.scenario.is_empty()
-                            && !plan.scenario.contains(['\r', '\n']),
-                        "Invalid variation"
-                    );
-                    let mut item = recipes::variant(&items[*base], mode);
-                    ensure!(
-                        !items.iter().any(|e| e.drill.id == item.drill.id),
-                        "Duplicate variation"
-                    );
-                    item.drill.origin = Some(format!("Copilot {}", now()));
-                    item.drill.prompt = format!("{} {}", clean(&plan.scenario), item.drill.prompt);
+                    let plan: Plan = serde_json::from_str(answer.trim()).context(
+                        "Invalid variation: expected JSON with input, expected and scenario",
+                    )?;
+                    let item = plan.apply(&items[*base])?;
                     let run = Run::start(&item.drill, &item.drill.solution, Some(0))?;
                     self.job = Some(Job::Validate {
                         item: Box::new(item),
@@ -371,50 +446,35 @@ impl Coach {
                     self.status = "Checking local solution".into();
                 }
             }
-        } else if self.enabled
-            && allow_prefetch
-            && self.pending.is_none()
-            && self.used < self.config.budget
-            && self.failures < 2
-        {
+        } else if self.enabled && allow_prefetch && self.pending.is_none() && self.failures < 2 {
             if items
                 .iter()
                 .zip(stats)
-                .filter(|(e, s)| e.drill.origin.is_some() && s.shown == 0)
+                .filter(|(e, s)| e.drill.featured() && s.shown == 0)
                 .count()
                 >= 3
             {
                 return Ok(None);
             }
-            for (i, e) in items
+            if let Some((i, e, shape)) = items
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| !e.drill.id.contains(':') && e.skill == items[active].skill)
+                .filter(|(i, e)| {
+                    *i != active
+                        && e.drill.origin.is_none()
+                        && stats[*i].shown == 0
+                        && e.skill == items[active].skill
+                })
+                .filter_map(|(i, e)| input_shape(&e.drill.id).map(|shape| (i, e, shape)))
+                .next()
             {
-                let options: Vec<_> = recipes::EXTRA
-                    .iter()
-                    .copied()
-                    .filter(|mode| {
-                        !items
-                            .iter()
-                            .any(|x| x.drill.id == format!("{}:{mode}", e.drill.id))
-                    })
-                    .collect();
-                if options.is_empty() {
-                    continue;
-                }
                 let prompt = format!(
-                    "No tools. Create an interview practice variant for {} / {}. Choose one variant from {options:?}: tail discards first, middle removes both ends, alternate groups even then odd positions. Return only JSON with fields variant (one allowed string), scenario (a short context sentence under 100 characters with no extra rules).",
-                    e.skill.name, e.drill.family
+                    "No tools. Invent a playful new edge case for this Python task:\n{}\nRespond with a bare JSON object only, no Markdown or explanation. The three keys must be input ({shape}, not a dictionary of arguments), expected (exact return value as JSON), scenario (one sentence under 70 ASCII characters, no extra rules or spoilers).",
+                    e.drill.instructions()
                 );
-                let call = self.request(db, &prompt)?;
-                self.job = Some(Job::Generate {
-                    call,
-                    base: i,
-                    options,
-                });
-                self.status = "Generating variation".into();
-                break;
+                let call = self.request(&prompt)?;
+                self.job = Some(Job::Generate { call, base: i });
+                self.status = "Creating a new example".into();
             }
         }
         Ok(None)
@@ -436,7 +496,7 @@ mod tests {
     use crate::catalog;
 
     #[test]
-    fn missing_cli_does_not_spend_budget_or_block_practice() -> Result<()> {
+    fn missing_cli_does_not_block_practice() -> Result<()> {
         let db = Store::init(rusqlite::Connection::open_in_memory()?)?;
         let dir = tempfile::tempdir()?;
         let mut coach = Coach::new(
@@ -448,10 +508,17 @@ mod tests {
         )?;
         let items = catalog::load()?;
         let stats = vec![Stats::default(); items.len()];
-        let error = coach
-            .tick(&db, &items, &stats, 0, true)
-            .err()
-            .expect("missing CLI");
+        let start = Instant::now();
+        let error = loop {
+            if let Err(err) = coach.tick(&db, &items, &stats, 0, true) {
+                break err;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "missing CLI should fail"
+            );
+            thread::sleep(Duration::from_millis(10));
+        };
         coach.failed(error);
         assert!(coach.label().contains("Offline"));
         assert!(coach.tick(&db, &items, &stats, 0, true)?.is_none());
@@ -460,19 +527,40 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_budget_and_offline_mode_survive_restart() -> Result<()> {
+    fn legacy_counter_does_not_block_chat_or_generation() -> Result<()> {
+        let db = Store::init(rusqlite::Connection::open_in_memory()?)?;
+        let dir = tempfile::tempdir()?;
+        let mut config: Config = toml::from_str("budget = 10")?;
+        config.copilot = dir.path().join("missing-cli");
+        db.set("coach_used", "10")?;
+        let mut coach = Coach::new(&db, config)?;
+        let items = catalog::seeds()?;
+        let stats = vec![Stats::default(); items.len()];
+        coach.tick(&db, &items, &stats, 0, true)?;
+        assert!(matches!(coach.job, Some(Job::Generate { .. })));
+        let thread = Thread::Practice(1);
+        coach.send(thread, "question", "synthetic")?;
+        assert_eq!(coach.pending(thread), Some("question"));
+        assert_eq!(db.get("coach_used")?.as_deref(), Some("10"));
+        Ok(())
+    }
+
+    #[test]
+    fn offline_mode_survives_restart_and_legacy_zero_stays_offline() -> Result<()> {
         let db = Store::init(rusqlite::Connection::open_in_memory()?)?;
         let items = catalog::load()?;
         let stats = vec![Stats::default(); items.len()];
-        db.set("coach_used", "10")?;
         let mut coach = Coach::new(&db, Config::default())?;
-        assert!(coach.tick(&db, &items, &stats, 0, true)?.is_none());
-        assert!(coach.job.is_none());
         coach.toggle(&db)?;
         let mut restored = Coach::new(&db, Config::default())?;
-        restored.reset(&db)?;
         assert!(restored.tick(&db, &items, &stats, 0, true)?.is_none());
         assert!(restored.job.is_none());
+        assert!(restored.request("test").is_err());
+        restored.toggle(&db)?;
+        for settings in ["offline = true", "budget = 0"] {
+            let disabled = Coach::new(&db, toml::from_str(settings)?)?;
+            assert!(disabled.request("test").is_err());
+        }
         Ok(())
     }
 
@@ -493,16 +581,15 @@ mod tests {
     #[ignore = "uses one signed-in CLI call on a synthetic drill"]
     fn live_generation() -> Result<()> {
         let db = Store::init(rusqlite::Connection::open_in_memory()?)?;
-        let mut config = Config::read()?;
-        config.budget = 1;
-        let mut coach = Coach::new(&db, config)?;
+        db.set("coach_used", "10")?;
+        let mut coach = Coach::new(&db, Config::read()?)?;
         let items = catalog::load()?;
         let stats = vec![Stats::default(); items.len()];
         loop {
             if let Some(item) = coach.tick(&db, &items, &stats, 0, true)? {
                 assert!(item.drill.origin.is_some());
                 assert_eq!(db.variants()?[0].drill.id, item.drill.id);
-                assert_eq!(db.get("coach_used")?.as_deref(), Some("1"));
+                assert_eq!(db.get("coach_used")?.as_deref(), Some("10"));
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));

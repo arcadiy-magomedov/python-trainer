@@ -4,16 +4,18 @@
     "drills":[
       {
         "id":"even-squares","title":"Even squares","family":"Selective mapping","arg":"nums",
-        "prompt":"Return a list of squares of the even integers, in input order. Keep duplicates.",
-        "hint":"Filter on n % 2 == 0 before squaring. Zero is even.",
+        "prompt":"From the integers in nums, build a list of the squares of even numbers. Keep the original order and duplicates.",
+        "output":"Return the list of squares, or [] if there are no even numbers.",
+        "hint":"Check n % 2 == 0 before squaring n. Zero and negative even numbers count too.",
         "solution":"def solve(nums):\n    return [n * n for n in nums if n % 2 == 0]",
         "why":"A comprehension keeps a simple filter and transformation together. Use a loop when the body needs multiple steps.",
         "cases":[[[1,2,3,4],[4,16]],[[],[]],[[-4,0,2,2,-1],[16,0,4,4]],[[3,5],[]]]
       },
       {
         "id":"clean-labels","title":"Clean labels","family":"Selective mapping","arg":"labels",
-        "prompt":"Strip each string, drop blank results and lowercase the rest. Return a list in the original order.",
-        "hint":"An empty string is false. You can strip in a generator before filtering.",
+        "prompt":"Remove leading and trailing whitespace from each string in labels. Discard empty results and lowercase the rest. Keep internal spaces, order and duplicates.",
+        "output":"Return the cleaned strings as a list.",
+        "hint":"Strip each string before checking whether it is empty. A string containing only spaces is not empty until you strip it.",
         "solution":"def solve(labels):\n    cleaned = (s.strip() for s in labels)\n    return [s.lower() for s in cleaned if s]",
         "why":"The generator strips each label once without building an intermediate list.",
         "cases":[[[" Hi "," ","API"],["hi","api"]],[[],[]],[["\t","A B","A B",""],["a b","a b"]],[["  PyThOn\n"],["python"]]]
@@ -25,16 +27,18 @@
     "drills":[
       {
         "id":"word-counts","title":"Word frequencies","family":"Frequency map","arg":"words",
-        "prompt":"Return a plain dictionary mapping each string to its count. Matching is case sensitive.",
-        "hint":"Start each missing key at zero, or use a counting collection.",
+        "prompt":"Count how often each string occurs in words. Build a plain dictionary with one entry per distinct string. Count empty strings and treat 'A' and 'a' as different keys.",
+        "output":"Return the dictionary of counts, or {} for empty input.",
+        "hint":"Start a new count at zero. If you use Counter, convert the result to a plain dict.",
         "solution":"from collections import Counter\n\ndef solve(words):\n    return dict(Counter(words))",
         "why":"Counter names the counting operation directly. A loop with dict.get also works and is useful for custom increments.",
         "cases":[[["a","b","a"],{"a":2,"b":1}],[[],{}],[["A","a",""],{"A":1,"a":1,"":1}],[["x","x","x"],{"x":3}]]
       },
       {
         "id":"ledger","title":"Account balances","family":"Grouped sums","arg":"entries",
-        "prompt":"Each entry is [name, amount]. Return a dictionary of totals per name. Keep zero and negative balances.",
-        "hint":"Read the previous total with totals.get(name, 0).",
+        "prompt":"Each item in entries is [name, amount]. Add the integer amounts for each name. Build a dictionary of totals, including names whose total is zero or negative.",
+        "output":"Return the dictionary mapping each name to its total.",
+        "hint":"Start each name at zero and add every amount, including negative ones.",
         "solution":"def solve(entries):\n    totals = {}\n    for name, amount in entries:\n        totals[name] = totals.get(name, 0) + amount\n    return totals",
         "why":"Unpacking names the fields and get supplies the starting value without a separate membership check.",
         "cases":[[[["A",3],["B",1],["A",-2]],{"A":1,"B":1}],[[],{}],[[["X",-2],["Y",0]],{"X":-2,"Y":0}],[[["A",1],["A",-1]],{"A":0}]]
@@ -46,16 +50,18 @@
     "drills":[
       {
         "id":"headers","title":"Header fields","family":"Split once","arg":"lines",
-        "prompt":"Split each line at the first colon. Strip both fields and lowercase the key. Skip lines with no colon or a blank key. Return a dictionary where the last value wins, even if it is empty.",
-        "hint":"str.partition(':') always gives three pieces, even without a separator.",
+        "prompt":"Build a dictionary from lines. Split at the first colon, trim whitespace on both sides of each field and lowercase only the key. Skip lines with no colon or a blank key. For repeated keys, keep the last value, even if empty.",
+        "output":"Return the dictionary. For example, ['A: 1', 'a:'] gives {'a': ''}.",
+        "hint":"With left, sep, right = line.partition(':'), test sep and left.strip(). An empty right side is valid.",
         "solution":"def solve(lines):\n    result = {}\n    for line in lines:\n        key, sep, value = line.partition(':')\n        if sep and key.strip():\n            result[key.strip().lower()] = value.strip()\n    return result",
         "why":"partition preserves colons inside values and handles a missing delimiter without an exception.",
         "cases":[[["Host: a","Port: 80"],{"host":"a","port":"80"}],[["bad"," : v"," A : x:y "],{"a":"x:y"}],[["A: 1","a:"],{"a":""}],[[],{}],[["a: Hello","X: y","z: 123"],{"a":"Hello","x":"y","z":"123"}]]
       },
       {
         "id":"domains","title":"Domain extraction","family":"Split once","arg":"addresses",
-        "prompt":"Return the lowercase suffix after the last @ in each string. Skip missing @ or empty suffixes. Preserve order. Inputs have no whitespace.",
-        "hint":"rpartition splits from the right; check the separator as well as the suffix.",
+        "prompt":"For each string in addresses, take the text after the last '@' and lowercase it. Skip strings with no '@' or nothing after it. Keep duplicates and input order. An empty prefix is valid.",
+        "output":"Return the list of domains.",
+        "hint":"rpartition('@') splits from the right. Check that the separator and the text after it are both present.",
         "solution":"def solve(addresses):\n    domains = []\n    for address in addresses:\n        _, sep, domain = address.rpartition('@')\n        if sep and domain:\n            domains.append(domain.lower())\n    return domains",
         "why":"rpartition makes the last-delimiter rule explicit. It is not a full email validator.",
         "cases":[[["a@EX.org","b@x.io"],["ex.org","x.io"]],[["x@y@Z","no","x@","@a"],["z","a"]],[[],[]],[["a@X","b@x"],["x","x"]]]
@@ -67,15 +73,17 @@
     "drills":[
       {
         "id":"first-repeat","title":"First repeat","family":"Seen set","arg":"nums",
-        "prompt":"Return the first integer you encounter for a second time while scanning left to right. Return None if none repeat.",
+        "prompt":"Scan the integers in nums from left to right. Stop at the first number you have already seen.",
+        "output":"Return that number, not its index. Return None if no number repeats.",
         "hint":"Check membership before adding the current value to a set.",
         "solution":"def solve(nums):\n    seen = set()\n    for n in nums:\n        if n in seen:\n            return n\n        seen.add(n)\n    return None",
         "why":"A set gives average constant-time membership, and an early return avoids scanning the rest.",
         "cases":[[[1,2,2,1],2],[[],null],[[0,-1,0],0],[[2,4,6],null]]
       },
       {
-        "id":"pair","title":"Find a pair","family":"Complement lookup","arg":"data",
-        "prompt":"Given [numbers, target], return indices [i, j] with i < j and numbers[i] + numbers[j] == target. Prefer smallest j then smallest i. Return [] if absent.",
+        "id":"pair","title":"Find two numbers that add up to a target","family":"Complement lookup","arg":"data",
+        "prompt":"data is [numbers, target]. Find two zero-based indices i < j where numbers[i] + numbers[j] == target. Choose the smallest j, then the smallest i. Build the list [i, j], or [] if no pair exists.",
+        "output":"Return that list of indices, not the numbers themselves.",
         "hint":"Store the first index for each value. Look up target minus the current number before storing it.",
         "solution":"def solve(data):\n    numbers, target = data\n    first = {}\n    for j, n in enumerate(numbers):\n        if target - n in first:\n            return [first[target - n], j]\n        first.setdefault(n, j)\n    return []",
         "why":"setdefault keeps the earliest index. One pass trades extra memory for average linear time.",
@@ -87,17 +95,19 @@
     "skill":{"area":"Data serialization","topic":"JSON","name":"Decode and validate"},
     "drills":[
       {
-        "id":"json-lines","title":"Import log records","family":"JSON lines","arg":"lines",
-        "prompt":"Given a list of JSON strings, return only decoded objects (dicts), in order. Skip malformed JSON and other types.",
-        "hint":"Use json.loads, catch json.JSONDecodeError, then check isinstance.",
+        "id":"json-lines","title":"Keep valid JSON objects","family":"JSON lines","arg":"lines",
+        "prompt":"Parse each string in lines as JSON. Keep only dictionaries, including empty ones, in input order. Skip malformed JSON, arrays, numbers, strings, booleans and null.",
+        "output":"Return a list of Python dictionaries, not JSON strings.",
+        "hint":"Catch json.JSONDecodeError for each line separately. A successful parse can still produce a value that is not a dict.",
         "solution":"import json\n\ndef solve(lines):\n    records = []\n    for line in lines:\n        try:\n            value = json.loads(line)\n        except json.JSONDecodeError:\n            continue\n        if isinstance(value, dict):\n            records.append(value)\n    return records",
         "why":"A narrow exception handler skips malformed records without hiding unrelated programming errors.",
         "cases":[[["{\"x\":1}","bad"],[{"x":1}]],[["[]","null","{}","false"],[{}]],[[],[]],[["","{\"v\":2}","{\"v\":3}"],[{"v":2},{"v":3}]]]
       },
       {
-        "id":"json-names","title":"Read a response","family":"JSON fields","arg":"text",
-        "prompt":"Decode a valid JSON object. Return the string names from its users list of objects in order. Skip missing or non-string names. Missing users means an empty list.",
-        "hint":"Use get('users', []) and check the name type rather than its truthiness.",
+        "id":"json-names","title":"Extract names from a JSON response","family":"JSON fields","arg":"text",
+        "prompt":"text is a JSON string containing an object. Read its 'users' list of objects, or use [] if missing. Collect each user's 'name' in order. Keep all strings, even '', and skip missing or non-string names.",
+        "output":"Return a list of names.",
+        "hint":"After decoding text, get('users', []) handles a missing list. Check isinstance(name, str) so an empty string still counts.",
         "solution":"import json\n\ndef solve(text):\n    users = json.loads(text).get('users', [])\n    return [u['name'] for u in users if isinstance(u.get('name'), str)]",
         "why":"get handles absent fields without treating the empty string as missing.",
         "cases":[["{\"users\":[{\"name\":\"Ada\"}]}",["Ada"]],["{}",[]],["{\"users\":[{}, {\"name\":null},{\"name\":\"\"},{\"name\":9}]}",[""]],["{\"users\":[{\"name\":\"x\"},{\"name\":\"y\"}]}",["x","y"]]]
@@ -109,16 +119,18 @@
     "drills":[
       {
         "id":"text-paths","title":"Find text files","family":"Recursive search","arg":"root","files":true,
-        "prompt":"Given a directory path string, return sorted relative paths of all .txt files recursively (case sensitive). Use / separators. Examples show the directory tree as path: content.",
-        "hint":"Use Path(root).rglob('*'), filter files, then relative_to and as_posix.",
+        "prompt":"root is a directory path string. Search it and all subfolders for files with the exact suffix '.txt'. Ignore directories and '.TXT' files. Sort the paths relative to root alphabetically, using '/' between folders.",
+        "output":"Return the sorted list of path strings. Do not change any files.",
+        "hint":"Path(root).rglob('*') also finds directories. Check is_file() and the exact suffix. Use relative_to(root).as_posix() before sorting.",
         "solution":"from pathlib import Path\n\ndef solve(root):\n    base = Path(root)\n    return sorted(p.relative_to(base).as_posix()\n                  for p in base.rglob('*')\n                  if p.is_file() and p.suffix == '.txt')",
         "why":"Path handles platform-specific paths. Convert to the requested format only at the output boundary.",
         "cases":[[{"a.txt":"a","sub/b.txt":"b","x.csv":""},["a.txt","sub/b.txt"]],[{},[]],[{"d.txt/a.md":"","z.TXT":"","sub/deep/f.txt":""},["sub/deep/f.txt"]],[{"z.txt":"","b.txt":""},["b.txt","z.txt"]]]
       },
       {
         "id":"log-errors","title":"Count log errors","family":"Recursive search","arg":"root","files":true,
-        "prompt":"Given a directory path string, count lines starting with 'ERROR ' in all UTF-8 .log files recursively (case sensitive). Examples show path: content.",
-        "hint":"Open each file with encoding='utf-8'. A boolean contributes 0 or 1 to sum.",
+        "prompt":"root is a directory path string. Search it and all subfolders for UTF-8 files with the exact suffix '.log'. Count lines that start with 'ERROR ' (uppercase, followed by a space). Do not trim the lines.",
+        "output":"Return the total number of matching lines across all files, or 0 if none match.",
+        "hint":"Open each file with encoding='utf-8'. Check the start of each line, not whether it contains 'ERROR' somewhere.",
         "solution":"from pathlib import Path\n\ndef solve(root):\n    total = 0\n    for path in Path(root).rglob('*'):\n        if path.is_file() and path.suffix == '.log':\n            with path.open(encoding='utf-8') as lines:\n                total += sum(s.startswith('ERROR ') for s in lines)\n    return total",
         "why":"The context manager closes each file promptly and iteration avoids reading a whole log into memory.",
         "cases":[[{"a.log":"INFO ok\nERROR failed\n","b.txt":"ERROR no"},1],[{},0],[{"sub/x.log":"ERROR a\nERROR b","y.log":" ERROR nope\nERROR"},2],[{"d.log/file.LOG":"ERROR no","a.log":"ERROR yes"},1]]

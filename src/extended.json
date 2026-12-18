@@ -2,9 +2,10 @@
   {
     "skill":{"area":"Standard library","topic":"itertools","name":"Group consecutive items"},
     "drills":[{
-      "id":"runs","title":"Encode status runs","family":"Run lengths","arg":"states",
-      "prompt":"Compress consecutive identical strings into [string, count] pairs, preserving order. Separate runs of the same string stay separate.",
-      "hint":"itertools.groupby groups adjacent equal values. Consume each group before advancing.",
+      "id":"runs","title":"Count consecutive statuses","family":"Run lengths","arg":"states",
+      "prompt":"Read states from left to right. Replace each group of consecutive identical strings with [string, count]. If a string appears again after a different one, start a new group.",
+      "output":"Return the list of pairs in the order the groups appear.",
+      "hint":"itertools.groupby groups adjacent values. Count the items in each group before moving to the next. Do not sort the input.",
       "solution":"from itertools import groupby\n\ndef solve(states):\n    return [[state, sum(1 for _ in entries)] for state, entries in groupby(states)]",
       "why":"groupby handles run boundaries, including the last run, without sorting the input.",
       "cases":[[["ok","ok","down","ok"],[["ok",2],["down",1],["ok",1]]],[[],[]],[["","x","","x"],[["",1],["x",1],["",1],["x",1]]],[["a","a","a"],[["a",3]]]]
@@ -13,10 +14,11 @@
   {
     "skill":{"area":"Object-oriented Python","topic":"Value objects","name":"Model task priorities"},
     "drills":[{
-      "id":"tasks","title":"Priority queue records","family":"Ordered records","arg":"rows",
+      "id":"tasks","title":"Sort task labels by priority","family":"Ordered records","arg":"rows",
       "prerequisites":["Filter and transform"],
-      "prompt":"Model [integer priority, label] rows as tasks and return the labels in increasing priority order. Use the label to break ties alphabetically. Try an ordered dataclass.",
-      "hint":"The order of fields in a dataclass with order=True determines comparisons.",
+      "prompt":"Each item in rows is [priority, label]. Sort by integer priority, smallest first. For equal priorities, sort alphabetically by label. Keep duplicates and collect just the labels.",
+      "output":"Return the list of labels in that order.",
+      "hint":"With @dataclass(order=True), fields are compared in declaration order. Put priority before label.",
       "solution":"from dataclasses import dataclass\n\n@dataclass(order=True)\nclass Task:\n    priority: int\n    label: str\n\ndef solve(rows):\n    return [task.label for task in sorted(Task(*row) for row in rows)]",
       "why":"Dataclasses provide field names and ordering. For a one-off sort, sorting tuples directly is also fine.",
       "cases":[[[[2,"read"],[1,"write"]],["write","read"]],[[],[]],[[[3,"b"],[3,"a"],[0,"b"],[-1,"z"]],["z","b","a","b"]]]
@@ -25,9 +27,10 @@
   {
     "skill":{"area":"Error handling","topic":"Exceptions","name":"Recover from invalid values"},
     "drills":[{
-      "id":"readings","title":"Import sensor values","family":"Fault tolerant parsing","arg":"values",
-      "prompt":"Convert each value (strings, integers or None) using int(). Keep valid integers in order and skip conversions raising TypeError or ValueError. Zero is valid.",
-      "hint":"Use a narrow try block inside the loop. Catch both exception types together.",
+      "id":"readings","title":"Parse integer readings","family":"Fault tolerant parsing","arg":"values",
+      "prompt":"values contains strings, integers and None. Convert each item to an integer. Skip items that raise TypeError or ValueError. Keep zero, negative numbers and duplicates in input order.",
+      "output":"Return the list of converted integers.",
+      "hint":"Put the conversion inside a try block in the loop. Catch (TypeError, ValueError) and continue with the next reading.",
       "solution":"def solve(values):\n    valid = []\n    for raw in values:\n        try:\n            valid.append(int(raw))\n        except (TypeError, ValueError):\n            continue\n    return valid",
       "why":"Converting directly respects Python's integer grammar and avoids catching unrelated programming errors.",
       "cases":[[["5",null,"bad",0],[5,0]],[[],[]],[["-1"," 2 ","","1.2","+3",2],[-1,2,3,2]],[[null,null],[]]]
@@ -36,9 +39,10 @@
   {
     "skill":{"area":"Networking","topic":"HTTP URLs","name":"Parse query parameters"},
     "drills":[{
-      "id":"query","title":"Read search filters","family":"URL decoding","arg":"url",
+      "id":"query","title":"Read tag values from a URL","family":"URL decoding","arg":"url",
       "prerequisites":["Split structured text"],
-      "prompt":"Extract all tag query parameter values from an HTTP URL in order, including empty values. Decode percent escapes and + for spaces. Ignore fragments and other keys.",
+      "prompt":"Read every 'tag' value from the query string in url. Keep empty and repeated values in order. Decode percent escapes and treat '+' as a space. Ignore other parameters and everything after '#'.",
+      "output":"Return a list of decoded strings, or [] if there is no 'tag' parameter.",
       "hint":"Use urllib.parse.urlsplit and parse_qs with keep_blank_values=True.",
       "solution":"from urllib.parse import parse_qs, urlsplit\n\ndef solve(url):\n    fields = parse_qs(urlsplit(url).query, keep_blank_values=True)\n    return fields.get('tag', [])",
       "why":"The standard library handles repeated fields, decoding, and fragment boundaries without making a request.",
@@ -50,8 +54,9 @@
     "drills":[{
       "id":"sales","title":"Revenue by region","family":"SQL reports","arg":"db","adapter":"sqlite",
       "prerequisites":["Aggregate by key"],
-      "prompt":"You receive a read-only sqlite3 connection with sales(region TEXT, amount INTEGER). Return [region, total] lists ordered by total descending, then region ascending. Example input shows the table rows.",
-      "hint":"Use SUM(amount) AS total with GROUP BY, then ORDER BY total DESC, region.",
+      "prompt":"db is a read-only SQLite connection. In sales(region TEXT, amount INTEGER), sum the amounts for each region. Make one [region, total] list per region. Sort by total, largest first, then by region name, A to Z.",
+      "output":"Return a list of these rows. Each row must be a list, not a tuple.",
+      "hint":"Use GROUP BY region and SUM(amount) AS total. ORDER BY total DESC, region sorts the grouped rows.",
       "solution":"def solve(db):\n    rows = db.execute('SELECT region, SUM(amount) AS total FROM sales GROUP BY region ORDER BY total DESC, region')\n    return [list(row) for row in rows]",
       "why":"Let SQLite aggregate and sort before returning rows to Python.",
       "cases":[[[["A",3],["B",8],["A",4]],[["B",8],["A",7]]],[[],[]],[[["z",0],["b",2],["a",2],["c",-5]],[["a",2],["b",2],["z",0],["c",-5]]]]
@@ -60,21 +65,23 @@
   {
     "skill":{"area":"Concurrency","topic":"asyncio","name":"Gather concurrent results"},
     "drills":[{
-      "id":"async-load","title":"Load records together","family":"Async collection","arg":"fetch, keys","adapter":"async",
+      "id":"async-load","title":"Fetch records concurrently","family":"Async collection","arg":"fetch, keys","adapter":"async",
       "prerequisites":["Filter and transform"],
-      "prompt":"Write a regular solve(fetch, keys) function. Run the supplied async fetch(key) calls concurrently exactly once per input position. Return their results in input order. The example shows keys.",
-      "hint":"Use asyncio.run on an inner async function that awaits asyncio.gather(*calls).",
+      "prompt":"Keep solve as a regular function. The trainer supplies async fetch(key) and a list of keys. Start one fetch per position, including repeated keys, before waiting for any one result. Collect the results in key order, not completion order.",
+      "output":"Return a list of results, or [] for no keys. Do not return a coroutine.",
+      "hint":"Call asyncio.run from solve. Inside an async function, await asyncio.gather(*calls) to run the calls together.",
       "solution":"import asyncio\n\ndef solve(fetch, keys):\n    async def collect():\n        return await asyncio.gather(*(fetch(k) for k in keys))\n    return asyncio.run(collect())",
-      "why":"gather schedules the coroutines together but returns results in argument order.",
+      "why":"gather starts the calls together and preserves input order. Awaiting one fetch at a time would leave the first call waiting for the others to start.",
       "cases":[[["a","b"],["row:a","row:b"]],[[],[]],[["c","d","b","c"],["row:c","row:d","row:b","row:c"]],[["xy"],["row:xy"]]]
     }]
   },
   {
     "skill":{"area":"Testing","topic":"Assertions","name":"Detect incorrect implementations"},
     "drills":[{
-      "id":"test-max","title":"Test a maximum function","family":"Behavioral tests","arg":"candidates","adapter":"testing",
-      "prompt":"Given a list of callables, return the indices of those that fail to return the maximum of a nonempty list of integers. Test negatives, duplicates, order, and singletons. The example shows anonymous candidate IDs.",
-      "hint":"Try several lists with explicit expected answers. Fail a candidate on the first mismatch or exception.",
+      "id":"test-max","title":"Find broken maximum functions","family":"Behavioral tests","arg":"candidates","adapter":"testing",
+      "prompt":"candidates is a list of functions. Call each with nonempty lists of integers. A function fails if it raises an exception or gives the wrong maximum. Test negative numbers, duplicates, different orders and a single item. Collect each failing index once, in input order. Indices start at zero.",
+      "output":"Return the list of failing indices, or [] if all functions pass.",
+      "hint":"Try lists with the maximum at the start, middle and end. For each function, stop at its first failure and continue testing the others.",
       "solution":"def solve(candidates):\n    cases = [([-4, -2], -2), ([1, 9, 9, 2], 9), ([5], 5), ([8, 2], 8)]\n    failures = []\n    for i, candidate in enumerate(candidates):\n        try:\n            for values, expected in cases:\n                assert candidate(values) == expected\n        except (AssertionError, ValueError, IndexError):\n            failures.append(i)\n    return failures",
       "why":"Small diagnostic cases expose separate failure modes. Only catch expected failures.",
       "cases":[[[0,1],[1]],[[2,0,3,4,5],[0,2,3,4]],[[0,0],[]],[[3,1,0,1],[0,1,3]]]
@@ -83,9 +90,10 @@
   {
     "skill":{"area":"Algorithms","topic":"Binary search","name":"Find insertion positions"},
     "drills":[{
-      "id":"bound","title":"Lower bounds","family":"Ordered lookup","arg":"data",
-      "prompt":"Given [sorted_numbers, queries], return the first insertion index for each query, before equal numbers. Aim for logarithmic time per query.",
-      "hint":"bisect_left finds the leftmost position that preserves the order.",
+      "id":"bound","title":"Find insertion positions","family":"Ordered lookup","arg":"data",
+      "prompt":"data is [numbers, queries]. numbers is sorted in ascending order. For each query, find the zero-based index where it would go before any equal numbers. Use len(numbers) if it belongs at the end. Do not insert anything.",
+      "output":"Return the list of indices in query order.",
+      "hint":"bisect_left finds an insertion position in logarithmic time. Search the same unchanged list for each query.",
       "solution":"from bisect import bisect_left\n\ndef solve(data):\n    numbers, queries = data\n    return [bisect_left(numbers, q) for q in queries]",
       "why":"bisect_left avoids hand-written boundary conditions and handles duplicates.",
       "cases":[[[[1,3,3,7],[3,5,9]],[1,3,4]],[[[],[2,2]],[0,0]],[[[-2,0,9],[-4,8,9,0]],[0,2,2,1]],[[[1],[]],[]]]
@@ -96,8 +104,9 @@
     "drills":[{
       "id":"lru","title":"Simulate an LRU cache","family":"Cache simulation","arg":"data",
       "prerequisites":["Track seen values"],
-      "prompt":"Given [positive capacity, requested keys], return the keys evicted in order from an initially empty cache. On each request insert or refresh the key. Evict the least recently used key only if over capacity.",
-      "hint":"OrderedDict.move_to_end refreshes recency; popitem(last=False) removes the oldest.",
+      "prompt":"data is [capacity, keys]. Start with an empty cache. Each request makes that key the most recently used. When a new key would exceed capacity, remove the least recently used key. Record every removal in order, including repeat removals.",
+      "output":"Return the list of removed keys, not the keys left in the cache.",
+      "hint":"OrderedDict.move_to_end marks a key as recently used. popitem(last=False) removes the least recently used key and returns a (key, value) pair.",
       "solution":"from collections import OrderedDict\n\ndef solve(data):\n    capacity, requests = data\n    cache = OrderedDict()\n    evicted = []\n    for key in requests:\n        cache[key] = None\n        cache.move_to_end(key)\n        if len(cache) > capacity:\n            evicted.append(cache.popitem(last=False)[0])\n    return evicted",
       "why":"OrderedDict provides both key lookup and explicit recency operations without a linear search.",
       "cases":[[[2,["a","b","a","c"]],["b"]],[[1,["a","b","a","b","a"]],["a","b","a","b"]],[[3,[]],[]],[[2,[1,2,3,3,4,1]],[1,2,3]]]

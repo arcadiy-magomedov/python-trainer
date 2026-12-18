@@ -100,26 +100,30 @@ def blobs(solve, fixture):
     return actual
 
 
-def concurrent(solve, keys):
+def concurrent(solve, keys, exercise):
     import asyncio
     from collections import Counter
 
     started = []
+    required = list(dict.fromkeys(keys)) if exercise == "fetch-once" else keys
     ready = asyncio.Event()
 
     async def fetch(key):
         started.append(key)
-        if len(started) == len(keys):
+        if len(started) == len(required):
             ready.set()
         try:
             await asyncio.wait_for(ready.wait(), timeout=0.25)
         except TimeoutError as exc:
             raise AssertionError("Start all fetches before waiting for a result") from exc
+        if exercise == "async-errors" and key.startswith("!"):
+            raise TimeoutError(key)
         return "row:" + key
 
     result = solve(fetch, keys)
-    if Counter(started) != Counter(keys):
-        raise AssertionError("Call fetch exactly once per input position")
+    if Counter(started) != Counter(required):
+        unit = "distinct key" if exercise == "fetch-once" else "input position"
+        raise AssertionError(f"Call fetch exactly once per {unit}")
     return result
 
 
@@ -143,7 +147,28 @@ def candidates(solve, ids):
     return result
 
 
-def run_case(kind, solve, arg, folder: Path):
+def counterexample(exercise, witness, target):
+    if exercise == "trap-range":
+        if type(witness) is not int or not 0 <= witness <= target:
+            raise AssertionError("The buggy validator must accept your integer")
+        if witness < target:
+            raise AssertionError("Your integer is also valid under the correct rule")
+    elif exercise == "trap-average":
+        if (not isinstance(witness, list) or len(witness) != 2
+                or any(type(n) is not int or n < 0 for n in witness)):
+            raise AssertionError("Supply two nonnegative integers in a list")
+        if sum(witness) // 2 != target:
+            raise AssertionError("The buggy average must equal the target")
+        if sum(witness) == target * 2:
+            raise AssertionError("The exact average also equals the target")
+    else:
+        raise ValueError(f"Unknown counterexample challenge: {exercise}")
+    return True
+
+
+def run_case(kind, solve, arg, folder: Path, exercise):
+    if kind == "counterexample":
+        return counterexample(exercise, solve(arg), arg)
     if kind == "sqlite":
         import sqlite3
         from contextlib import closing
@@ -154,7 +179,7 @@ def run_case(kind, solve, arg, folder: Path):
             db.execute("PRAGMA query_only = ON")
             return solve(db)
     if kind == "async":
-        return concurrent(solve, arg)
+        return concurrent(solve, arg, exercise)
     if kind == "testing":
         return candidates(solve, arg)
     if kind == "csv":

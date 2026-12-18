@@ -38,6 +38,170 @@ fn render(app: &App, width: u16, height: u16) -> String {
 }
 
 #[test]
+fn vocabulary_shortcut_and_sorted_practice_bar() -> Result<()> {
+    let mut app = App::new(store::Store::init(Connection::open_in_memory()?)?)?;
+    let toggle = Event::Key(KeyEvent::new(Char('p'), KeyModifiers::CONTROL));
+    app.event(toggle.clone());
+    assert!(app.screen == app::Screen::Vocabulary);
+    app.event(toggle.clone());
+    assert!(app.screen == app::Screen::Practice);
+    assert!(render(&app, 36, 12).contains("Ctrl+P APIs"));
+    app.session.attempts = 1;
+    for solved in [false, true] {
+        app.session.solved = solved;
+        let view = render(&app, 80, 24);
+        let bar = &view[view.rfind("F1 Cheat sheet").unwrap()..];
+        let keys: Vec<u8> = bar
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix('F')?.parse().ok())
+            .collect();
+        assert!(keys.is_sorted() && keys.contains(&12), "{bar}");
+        assert!(bar.contains("Ctrl+P APIs") && !bar.contains("F11"));
+        if !solved {
+            assert!(keys.contains(&10));
+        }
+    }
+    app.interview = true;
+    app.event(toggle);
+    assert!(app.screen == app::Screen::Practice);
+    Ok(())
+}
+
+#[test]
+fn chat_echoes_before_cli_startup_and_restores_failed_question() -> Result<()> {
+    let mut app = App::new(store::Store::init(Connection::open_in_memory()?)?)?;
+    let dir = tempfile::tempdir()?;
+    app.coach.config.offline = false;
+    app.coach.config.copilot = dir.path().join("unavailable-cli");
+    press(&mut app, Esc);
+    press(&mut app, Char('c'));
+    press(&mut app, Char('t'));
+    press(&mut app, Enter);
+    type_code(&mut app, "What is a tuple?");
+    press(&mut app, Enter);
+    assert!(render(&app, 80, 24).contains("You: What is a tuple?"));
+    assert_eq!(app.chat.as_ref().unwrap().input.lines(), [""]);
+    let start = Instant::now();
+    for retry in [false, true] {
+        if retry {
+            press(&mut app, Enter);
+            type_code(&mut app, "new draft");
+        }
+        while app
+            .coach
+            .pending(store::Thread::Practice(app.session.id))
+            .is_some()
+        {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            app.tick(Duration::ZERO);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let chat = app.chat.as_ref().unwrap();
+        assert!(!chat.error.is_empty());
+        assert_eq!(
+            chat.input.lines(),
+            [if retry {
+                "new draft"
+            } else {
+                "What is a tuple?"
+            }]
+        );
+    }
+    assert!(!app.session.assisted());
+    Ok(())
+}
+
+#[test]
+fn api_rewrite_preserves_correctness_and_restores_vocabulary() -> Result<()> {
+    use vocabulary::{APIS, Mode};
+    let dir = tempfile::tempdir()?;
+    let open = || {
+        App::new(store::Store::init(Connection::open(
+            dir.path().join("progress.db"),
+        )?)?)
+    };
+    let mut app = open()?;
+    press(&mut app, F(11));
+    assert!(render(&app, 90, 24).contains("Not yet observed"));
+    press(&mut app, Enter);
+    assert_eq!(app.current().drill.id, "word-counts");
+    assert!(render(&app, 90, 24).contains("from collections import Counter"));
+    type_code(&mut app, "return {x: words.count(x) for x in words}");
+    check(&mut app, F(6));
+    let index = app.session.index;
+    assert_eq!(app.stats[index].solved, 1);
+    assert_eq!(app.stats[index].failures, 0);
+    assert!(app.learning.vocabulary.get(&APIS[0]).is_none());
+    assert!(render(&app, 90, 24).contains("API goal still open"));
+    drop(app);
+    let mut app = open()?;
+    press(&mut app, Enter);
+    assert_eq!(app.session.index, index);
+    assert_eq!(app.session.goal.mode, Mode::Rewrite);
+    assert_eq!(app.session.draft, app.current().starter());
+    type_code(&mut app, "from helpers import counts");
+    press(&mut app, Enter);
+    type_code(&mut app, "return counts(words)");
+    press(&mut app, F(9));
+    type_code(&mut app, "from collections import Counter as C");
+    press(&mut app, Enter);
+    type_code(&mut app, "def counts(xs): return dict(C(xs))");
+    check(&mut app, F(6));
+    assert!(
+        app.session.solved && app.rewrite().is_none(),
+        "{}",
+        app.message
+    );
+    drop(app);
+    let mut app = open()?;
+    assert!(app.rewrite().is_none());
+    assert_eq!(
+        app.learning.vocabulary.get(&APIS[0]).unwrap().status(),
+        "Practiced"
+    );
+    press(&mut app, F(11));
+    press(&mut app, Enter);
+    assert_ne!(app.session.index, index);
+    assert_eq!(app.session.goal.mode, Mode::Recall);
+    assert!(!render(&app, 90, 24).contains("from collections import Counter"));
+    app.editor = tui_textarea::TextArea::new(
+        app.current()
+            .drill
+            .solution
+            .lines()
+            .map(String::from)
+            .collect(),
+    );
+    check(&mut app, F(6));
+    assert_eq!(
+        app.learning.vocabulary.get(&APIS[0]).unwrap().status(),
+        "Recalled"
+    );
+    Ok(())
+}
+
+#[test]
+fn unprompted_pass_offers_optional_rewrite_without_losing_first_pass() -> Result<()> {
+    let mut app = App::new(store::Store::init(Connection::open_in_memory()?)?)?;
+    press(&mut app, F(2));
+    app.selected = app
+        .items
+        .iter()
+        .position(|e| e.drill.id == "word-counts")
+        .unwrap();
+    press(&mut app, Enter);
+    type_code(&mut app, "return {key: words.count(key) for key in words}");
+    check(&mut app, F(6));
+    assert!(render(&app, 95, 24).contains("Try a rewrite with collections.Counter"));
+    let index = app.session.index;
+    press(&mut app, Char('w'));
+    assert_eq!(app.stats[index].first_passes, 1);
+    assert_eq!(app.session.goal.label(), "collections.Counter");
+    assert_eq!(app.session.attempts, 0);
+    Ok(())
+}
+
+#[test]
 fn explain_uses_first_failure_from_submission_and_ignores_newer_edits() -> Result<()> {
     let mut app = App::new(store::Store::init(Connection::open_in_memory()?)?)?;
     type_code(&mut app, "return [4, 16]");
@@ -108,7 +272,7 @@ fn review_opens_chat_directly_and_typing_does_not_edit_code() -> Result<()> {
     assert!(render(&app, 100, 25).contains("try another example"));
     press(&mut app, Esc);
     assert!(app.editor.lines().join("\n").ends_with("# private edit"));
-    assert!(app.coach.label().contains("0/0 calls"));
+    assert!(app.coach.label().contains("Offline"));
     Ok(())
 }
 
@@ -150,10 +314,7 @@ fn live_explanation_and_follow_up() -> Result<()> {
     let mut app = open()?;
     type_code(&mut app, "return [n*n for n in nums]");
     check(&mut app, F(6));
-    app.coach.config = coach::Config {
-        budget: 2,
-        ..coach::Config::read()?
-    };
+    app.coach.config = coach::Config::read()?;
     press(&mut app, Esc);
     press(&mut app, Char('c'));
     press(&mut app, Char('t'));
@@ -242,6 +403,118 @@ fn log_cheat_sheet_is_direct_scrollable_and_keeps_the_draft() -> Result<()> {
 }
 
 #[test]
+fn repair_starter_survives_restart_and_grades_the_fix() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || {
+        App::new(store::Store::init(Connection::open(
+            dir.path().join("repair.db"),
+        )?)?)
+    };
+    let mut app = open()?;
+    press(&mut app, F(2));
+    app.selected = app.items.iter().position(|e| e.drill.id == "leap").unwrap();
+    press(&mut app, Enter);
+    assert!(render(&app, 90, 26).contains("Repair"));
+    assert!(app.session.draft.contains("year % 4"));
+    check(&mut app, F(6));
+    assert!(!app.session.solved);
+    type_code(&mut app, " and (year % 100 != 0 or year % 400 == 0)");
+    press(&mut app, Esc);
+    drop(app);
+    let mut app = open()?;
+    check(&mut app, F(6));
+    assert!(app.session.solved, "{}", app.message);
+    assert_eq!(app.session.attempts, 2);
+    assert!(app.rewrite().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_new_copilot_case_does_not_duplicate_or_rename_a_problem() -> Result<()> {
+    let mut items = catalog::load()?;
+    let count = items.len();
+    let mut sample = items[0].clone();
+    sample.drill.origin = Some("Copilot 123".into());
+    sample
+        .drill
+        .cases
+        .insert(0, (serde_json::json!([7, 8]), serde_json::json!([64])));
+    let original_id = sample.drill.id.clone();
+    catalog::restore_variant(&mut items, sample);
+    assert_eq!(items.len(), count);
+    assert_eq!(items[0].drill.id, original_id);
+    assert_eq!(items[0].drill.cases[0].1, serde_json::json!([64]));
+    Ok(())
+}
+
+#[test]
+fn generated_instructions_replace_the_base_output_and_match_the_signature() -> Result<()> {
+    for seed in catalog::seeds()? {
+        assert!(!seed.drill.output.is_empty(), "{}", seed.drill.id);
+        for mode in recipes::OFFLINE.into_iter().chain(recipes::EXTRA) {
+            let d = recipes::variant(&seed, mode).drill;
+            let task = d.instructions();
+            assert!(task.contains(&d.output) && !d.output.is_empty(), "{}", d.id);
+            if d.kind() != "api" {
+                assert!(
+                    !task.contains(&seed.drill.output),
+                    "{} still asks for two outputs",
+                    d.id
+                );
+            }
+            match d.kind() {
+                "api" => assert!(task.contains("GET /report") && task.contains("Return the app")),
+                "csv" => assert!(task.contains("target") && task.contains("JSON")),
+                "sdk" => assert!(task.contains("None") && task.contains("503")),
+                _ if d.arg == "batch" => assert!(task.contains("batch") && !task.contains("nums")),
+                _ => assert!(task.contains("Return"), "{}", d.id),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn cached_variations_refresh_text_but_not_a_changed_contract() -> Result<()> {
+    let seeds = catalog::seeds()?;
+    let current = recipes::variant(&seeds[0], "middle");
+    let mut old = current.clone();
+    old.drill.prompt = "Outdated instructions".into();
+    old.drill.output.clear();
+    old.drill.origin = Some("Copilot".into());
+    let refreshed = catalog::refresh_cached(&seeds, old.clone());
+    assert_eq!(refreshed.drill.instructions(), current.drill.instructions());
+    assert_eq!(refreshed.drill.origin, old.drill.origin);
+    old.drill.cases.pop();
+    assert_eq!(
+        catalog::refresh_cached(&seeds, old.clone())
+            .drill
+            .instructions(),
+        old.drill.prompt
+    );
+    Ok(())
+}
+
+#[test]
+fn long_tasks_show_where_to_find_the_exact_output() -> Result<()> {
+    let mut app = App::new(store::Store::init(Connection::open_in_memory()?)?)?;
+    press(&mut app, F(2));
+    app.selected = app
+        .items
+        .iter()
+        .position(|e| e.drill.id == "log-errors:size")
+        .unwrap();
+    press(&mut app, Enter);
+    assert!(render(&app, 48, 14).contains("F4 Full task"));
+    press(&mut app, F(4));
+    let details = render(&app, 100, 26);
+    assert!(details.contains("[error_lines, [log_files]]"));
+    assert!(details.contains("Files under root"));
+    assert!(details.contains("Expected return: [1, [1]]"));
+    Ok(())
+}
+
+#[test]
 fn offline_variants_have_api_notes_separate_from_hints_and_solutions() -> Result<()> {
     for item in catalog::load()? {
         let d = item.drill;
@@ -314,7 +587,8 @@ fn interview_hides_help_and_ends_on_submit() -> Result<()> {
     press(&mut app, Char('i'));
     assert!(app.interview);
     let code = app.current().drill.solution.clone();
-    for key in [F(1), F(2), F(7), F(8), F(10), F(12), F(4)] {
+    assert!(!app.session.goal.required());
+    for key in [F(1), F(2), F(7), F(8), F(10), F(11), F(12), F(4)] {
         press(&mut app, key);
     }
     let view = render(&app, 100, 28);
@@ -470,6 +744,7 @@ fn reveal_restart_and_targeted_follow_up() -> Result<()> {
         assert_ne!(app.current().skill.name, app.items[0].skill.name);
     }
     press(&mut app, F(3));
-    assert_eq!(app.current().drill.id, "clean-labels");
+    assert_eq!(app.current().skill.name, app.items[0].skill.name);
+    assert_ne!(app.current().drill.root(), app.items[0].drill.root());
     Ok(())
 }

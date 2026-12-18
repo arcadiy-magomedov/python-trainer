@@ -1,7 +1,7 @@
 use crate::{
     catalog::Drill,
     coach::Coach,
-    store::{Session, Store, Thread},
+    store::{Store, Thread},
 };
 use anyhow::{Context, Result, ensure};
 use tui_textarea::TextArea;
@@ -23,7 +23,15 @@ pub struct Chat {
 
 impl Chat {
     pub fn load(db: &Store, session: i64, drill: &Drill) -> Result<Self> {
-        let mut context = format!("Task: {}\nSignature: solve({})", drill.prompt, drill.arg);
+        let mut context = format!(
+            "Task: {}\nSignature: solve({})",
+            drill.instructions(),
+            drill.arg
+        );
+        let goal = db.goal(session)?;
+        if goal.required() {
+            context.push_str(&format!("\nPractice requirement: use {}.", goal.label()));
+        }
         let mut failure = None;
         let thread = if let Some(submission) = db.last_submission(session)? {
             context.push_str(&format!("\nSubmitted Python:\n{}", submission.code));
@@ -34,8 +42,13 @@ impl Chat {
                 .find_map(|(i, check)| check.as_ref().map(|err| (i, err)))
             {
                 let (input, expected) = drill.cases.get(index).context("Missing exercise case")?;
+                let target = if drill.kind() == "counterexample" {
+                    "Any valid counterexample, not a literal boolean".to_string()
+                } else {
+                    expected.to_string()
+                };
                 failure = Some(format!(
-                    "Failing case {} (JSON)\nInput: {input}\nExpected: {expected}\nChecker: {error}",
+                    "Failing case {} (JSON)\nInput: {input}\nExpected: {target}\nChecker: {error}",
                     index + 1
                 ));
             }
@@ -97,27 +110,18 @@ impl Chat {
         ))
     }
 
-    pub fn send(
-        &mut self,
-        db: &Store,
-        session: &mut Session,
-        coach: &mut Coach,
-        question: &str,
-    ) -> Result<()> {
+    pub fn send(&mut self, coach: &mut Coach, question: &str) -> Result<()> {
         let question = question.trim();
         if question.is_empty() {
             return Ok(());
         }
         let prompt = self.prompt(question)?;
-        coach.send(db, self.thread, question, &prompt)?;
-        if matches!(self.thread, Thread::Practice(_)) {
-            db.use_reference(session)?;
-        }
+        coach.send(self.thread, question, &prompt)?;
         self.error.clear();
         Ok(())
     }
 
-    pub fn receive(&mut self, result: Result<String>) {
+    pub fn receive(&mut self, question: String, result: Result<String>) {
         match result {
             Ok(turn) => {
                 if !self.transcript.is_empty() {
@@ -126,7 +130,14 @@ impl Chat {
                 self.transcript.push_str(&turn);
                 self.error.clear();
             }
-            Err(err) => self.error = err.to_string(),
+            Err(err) => {
+                if self.input.lines().join("\n").is_empty() {
+                    self.input.insert_str(question);
+                    self.error = err.to_string();
+                } else {
+                    self.error = format!("Failed: {question}\n{err}");
+                }
+            }
         }
     }
 }

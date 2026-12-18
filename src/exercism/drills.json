@@ -1,0 +1,190 @@
+[
+  {
+    "skill":{"area":"Strings & text","topic":"Letter sets","name":"Compare alphabets"},
+    "drills":[
+      {
+        "id":"isogram","title":"No letter twice","family":"Letter uniqueness","arg":"phrase",
+        "prompt":"A phrase qualifies if no English letter appears twice. Ignore spaces, hyphens and letter case.",
+        "output":"Return True or False. An empty phrase qualifies.",
+        "hint":"Compare the number of letters with the number of distinct letters.",
+        "reference":"Sets discard duplicates.\n    set('aba') == {'a', 'b'}\n    'a-b'.isalpha()  # False; check each character separately.",
+        "solution":"def solve(phrase):\n    letters = [c for c in phrase.lower() if c.isalpha()]\n    return len(letters) == len(set(letters))",
+        "why":"If removing duplicates shortens the list, a letter appeared more than once."
+      },
+      {
+        "id":"pangram","title":"Check a typewriter sample","family":"Coverage","arg":"sentence","level":1,
+        "prompt":"A typist wants to exercise all 26 English letters. Ignore case and nonletters. Repeated letters are allowed.",
+        "output":"Return True if every letter from a to z appears at least once.",
+        "starter":"def solve(sentence):\n    return len(set(sentence.lower())) >= 26",
+        "hint":"Twenty-six distinct characters are not necessarily the twenty-six letters.",
+        "reference":"from string import ascii_lowercase\n    set('abc').issubset('cab!')  # True",
+        "solution":"from string import ascii_lowercase\n\ndef solve(sentence):\n    return set(ascii_lowercase).issubset(sentence.lower())",
+        "why":"A subset check tests for the letters themselves, not just the size of the input alphabet."
+      },
+      {
+        "id":"scrabble-score","title":"Score a rack of letters","family":"Weighted scoring","arg":"word","level":2,
+        "prompt":"Score every letter, ignoring case. Points: 1 AEIOULNRST, 2 DG, 3 BCMP, 4 FHVWY, 5 K, 8 JX, 10 QZ.",
+        "output":"Return the total, counting repeated letters each time. An empty word scores 0.",
+        "hint":"Invert the points table once so each letter gives its score.",
+        "reference":"A nested comprehension can invert groups.\n    {c: n for n, chars in groups.items() for c in chars}",
+        "solution":"def solve(word):\n    groups = {1:'AEIOULNRST',2:'DG',3:'BCMP',4:'FHVWY',5:'K',8:'JX',10:'QZ'}\n    points = {c:n for n, chars in groups.items() for c in chars}\n    return sum(points[c] for c in word.upper())",
+        "why":"One table lookup per letter also handles repeated letters."
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Algorithms","topic":"Number theory","name":"Apply divisibility rules"},
+    "drills":[
+      {
+        "id":"leap","title":"Does February get an extra day?","family":"Calendar rules","arg":"year",
+        "prompt":"A Gregorian year divisible by 4 is a leap year, except multiples of 100 must also be divisible by 400.",
+        "output":"Fix the calendar. Return a boolean.",
+        "starter":"def solve(year):\n    return year % 4 == 0",
+        "hint":"Compare 1900 with 2000. Only one is a leap year.",
+        "reference":"n % k is the remainder after division. n % k == 0 means k divides n exactly.",
+        "solution":"def solve(year):\n    return year % 400 == 0 or (year % 4 == 0 and year % 100 != 0)",
+        "why":"Checking the special 400-year case first makes the ordinary rule easier to read."
+      },
+      {
+        "id":"raindrops","title":"Make the storm sing","family":"Factor conversion","arg":"number",
+        "prompt":"Build a sound from the factors of a positive integer. Append 'Pling' for 3, 'Plang' for 5 and 'Plong' for 7, in that order, once each if divisible.",
+        "output":"Return the combined string. If none apply, return the number as a string.",
+        "hint":"More than one factor can match. Avoid an if/elif chain.",
+        "reference":"Join matching parts with ''.join(parts). An empty string is false in a boolean expression.",
+        "solution":"def solve(number):\n    sounds = [(3, 'Pling'), (5, 'Plang'), (7, 'Plong')]\n    return ''.join(s for k, s in sounds if number % k == 0) or str(number)",
+        "why":"A list of pairs fixes the order independently of which tests match."
+      },
+      {
+        "id":"armstrong-numbers","title":"A number that rebuilds itself","family":"Digit powers","arg":"number","level":1,
+        "prompt":"Let n be the number of decimal digits in the nonnegative integer number. Raise each digit to the power n and add the results.",
+        "output":"Return True if the sum equals the original number. For 153, the sum is 1 + 125 + 27.",
+        "hint":"Use text to visit individual digits but perform the arithmetic with integers.",
+        "reference":"len('100') is 3. int('5') ** 3 is 125. The operator ^ is not exponentiation.",
+        "solution":"def solve(number):\n    digits = str(number)\n    return sum(int(c) ** len(digits) for c in digits) == number",
+        "why":"The same exponent applies to every digit, including zero."
+      },
+      {
+        "id":"collatz-conjecture","title":"Race to one","family":"Integer simulation","arg":"number","level":1,
+        "prompt":"Start with a positive integer. While it is not 1, halve it if even or replace it with three times its value plus one if odd.",
+        "output":"Return how many steps it takes to reach 1. Starting at 1 takes no steps.",
+        "hint":"Count updates rather than visited numbers.",
+        "reference":"Use // for integer division and % 2 to test parity. A while loop checks its condition before the first iteration.",
+        "solution":"def solve(number):\n    steps = 0\n    while number != 1:\n        number = number // 2 if number % 2 == 0 else 3 * number + 1\n        steps += 1\n    return steps",
+        "why":"Integer division avoids rounding, and a loop does not consume recursion depth."
+      },
+      {
+        "id":"sum-of-multiples","title":"Overlapping reward tracks","family":"Set union","arg":"data","level":2,
+        "prompt":"data is [factors, limit]. Collect the positive integers strictly below limit divisible by any nonzero factor. Factors are nonnegative. Count overlaps only once.",
+        "output":"Return the sum. An empty selection gives 0.",
+        "hint":"Generate multiples of each positive factor separately and combine them in a set.",
+        "reference":"range(3, 10, 3) produces 3, 6, 9. set.update(iterable) adds values without duplicating them.",
+        "solution":"def solve(data):\n    factors, limit = data\n    hits = set()\n    for k in factors:\n        if k:\n            hits.update(range(k, limit, k))\n    return sum(hits)",
+        "why":"Set union handles duplicate factors and numbers divisible by several factors."
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Data structures","topic":"Encoding","name":"Translate structured data"},
+    "drills":[
+      {
+        "id":"rna-transcription","title":"Translate a four-letter code","family":"Character translation","arg":"dna",
+        "prompt":"Replace the characters in the input string using G -> C, C -> G, T -> A and A -> U. Apply each substitution exactly once.",
+        "output":"Return the translated string in the original order.",
+        "hint":"Sequential replace calls might replace a character twice.",
+        "reference":"str.maketrans('ab', 'ba') creates a translation table. Use text.translate(table) to swap a and b simultaneously.",
+        "solution":"def solve(dna):\n    return dna.translate(str.maketrans('GCTA', 'CGAU'))",
+        "why":"A translation table visits each original character once."
+      },
+      {
+        "id":"resistor-color-duo","title":"Decode the resistor bands","family":"Positional lookup","arg":"colors",
+        "prompt":"Read only the first two color bands as tens and units. From 0 to 9: black, brown, red, orange, yellow, green, blue, violet, grey, white.",
+        "output":"Return the two-digit value as an integer. A leading zero is allowed.",
+        "hint":"The position of each color in the list is its digit.",
+        "reference":"['red', 'green'].index('green') gives 1. The tens digit contributes ten times its value.",
+        "solution":"def solve(colors):\n    bands = 'black brown red orange yellow green blue violet grey white'.split()\n    return 10 * bands.index(colors[0]) + bands.index(colors[1])",
+        "why":"The numeric representation drops leading zeros without special handling."
+      },
+      {
+        "id":"etl","title":"Invert a legacy scoring table","family":"Mapping inversion","arg":"legacy","level":1,
+        "prompt":"The old table maps a score written as a string to a list of uppercase letters. Build a new dictionary mapping each lowercase letter to its integer score.",
+        "output":"Return the new dictionary. Each letter appears in exactly one group.",
+        "hint":"One group produces multiple dictionary entries.",
+        "reference":"mapping.items() yields key-value pairs. int('3') produces an integer. 'A'.lower() gives 'a'.",
+        "solution":"def solve(legacy):\n    return {c.lower(): int(n) for n, letters in legacy.items() for c in letters}",
+        "why":"A two-level comprehension turns groups into individual entries."
+      },
+      {
+        "id":"roman-numerals","title":"Carve a Roman inscription","family":"Greedy encoding","arg":"number","level":2,
+        "prompt":"Encode an integer from 1 to 3999 with I=1, V=5, X=10, L=50, C=100, D=500 and M=1000. Use IV, IX, XL, XC, CD and CM for 4, 9, 40, 90, 400 and 900 respectively.",
+        "output":"Return the standard uppercase Roman numeral.",
+        "hint":"Include the subtractive pairs in your table and work from the largest value down.",
+        "reference":"divmod(23, 10) gives (2, 3). 'X' * 2 gives 'XX'. Append each group before handling the remainder.",
+        "solution":"def solve(number):\n    values = [1000,900,500,400,100,90,50,40,10,9,5,4,1]\n    symbols = 'M CM D CD C XC L XL X IX V IV I'.split()\n    parts = []\n    for value, symbol in zip(values, symbols):\n        copies, number = divmod(number, value)\n        parts.append(symbol * copies)\n    return ''.join(parts)",
+        "why":"Greedy selection is correct here because the table explicitly includes the standard subtractive combinations."
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Interview patterns","topic":"Validation","name":"Check structural invariants"},
+    "drills":[
+      {
+        "id":"hamming","title":"Measure transmission damage","family":"Position comparison","arg":"data",
+        "prompt":"data contains two equal-length strings. A position is damaged when the two characters at that index differ.",
+        "output":"Return the number of damaged positions, not the number of distinct characters.",
+        "hint":"Read pairs of characters at matching positions.",
+        "reference":"zip('ab', 'ac') pairs a with a, then b with c. True contributes 1 to sum.",
+        "solution":"def solve(data):\n    left, right = data\n    return sum(a != b for a, b in zip(left, right))",
+        "why":"zip pairs corresponding positions without allocating another list."
+      },
+      {
+        "id":"darts","title":"Score a dart throw","family":"Geometry","arg":"point",
+        "prompt":"point is [x, y]. A dart scores 10 within radius 1, 5 within radius 5, 1 within radius 10, and 0 outside. All circles are centered at the origin and include the boundary.",
+        "output":"Return the highest applicable integer score.",
+        "hint":"Check the smallest circle first. Compare squared distances to squared radii.",
+        "reference":"For point (3, 4), the squared distance is 3**2 + 4**2 = 25.",
+        "solution":"def solve(point):\n    x, y = point\n    dist = x*x + y*y\n    for radius, points in [(1,10), (5,5), (10,1)]:\n        if dist <= radius**2:\n            return points\n    return 0",
+        "why":"Squaring preserves the order of nonnegative distances and avoids a square root."
+      },
+      {
+        "id":"matching-brackets","title":"Catch crossed brackets","family":"Stack matching","arg":"text","level":1,
+        "prompt":"Ignore everything except (), [] and {}. Each opening bracket needs a matching close of the same type. Pairs may nest but must not cross.",
+        "output":"Repair the validator. Return True for balanced text, including text with no brackets.",
+        "starter":"def solve(text):\n    return all(text.count(a) == text.count(b) for a, b in ['()', '[]', '{}'])",
+        "hint":"Equal counts do not establish nesting order. The last opening bracket must close first.",
+        "reference":"A list works as a stack: stack.append(value) pushes; stack.pop() removes the last item. Check that the stack is nonempty before popping.",
+        "solution":"def solve(text):\n    closing = {'(': ')', '[': ']', '{': '}'}\n    stack = []\n    for c in text:\n        if c in closing:\n            stack.append(closing[c])\n        elif c in closing.values() and (not stack or stack.pop() != c):\n            return False\n    return not stack",
+        "why":"The stack records the only legal order for closing all pending brackets."
+      },
+      {
+        "id":"flatten-array","title":"Unpack nested boxes","family":"Recursive descent","arg":"boxes","level":1,
+        "prompt":"boxes is a list that can contain nested lists at any depth, integers and None. Read left to right, opening each nested list where it occurs.",
+        "output":"Return one flat list of integers. Skip None but keep zeros and duplicates.",
+        "hint":"When an item is a list, solve the smaller problem and extend the result.",
+        "reference":"isinstance(item, list) identifies a sublist. result.extend([1, 2]) appends two elements rather than one nested list.",
+        "solution":"def solve(boxes):\n    result = []\n    for item in boxes:\n        if isinstance(item, list):\n            result.extend(solve(item))\n        elif item is not None:\n            result.append(item)\n    return result",
+        "why":"Testing identity with None keeps zero. Recursive calls preserve left-to-right order."
+      },
+      {
+        "id":"isbn-verifier","title":"Spot the misprinted book code","family":"Check digit","arg":"isbn","level":2,
+        "prompt":"Remove hyphens. An ISBN-10 must have ten ASCII digits, except the last may be uppercase X worth 10. Multiply the digits by weights 10 through 1 in order and add.",
+        "output":"Return True only for a valid format and a total divisible by 11.",
+        "hint":"Reject invalid characters first. A check digit of zero is valid.",
+        "reference":"text.replace('-', '') removes hyphens. enumerate(text) gives zero-based positions. n % 11 is the remainder after division.",
+        "solution":"def solve(isbn):\n    code = isbn.replace('-', '')\n    if len(code) != 10:\n        return False\n    total = 0\n    for i, c in enumerate(code):\n        if i == 9 and c == 'X':\n            total += 10\n        elif c in '0123456789':\n            total += (10-i) * int(c)\n        else:\n            return False\n    return total % 11 == 0",
+        "why":"Validating positions and computing the checksum in the same loop prevents silently skipping bad characters."
+      }
+    ]
+  },
+  {
+    "skill":{"area":"Algorithms","topic":"Binary search","name":"Find insertion positions"},
+    "drills":[{
+      "id":"binary-search","title":"Find a known entry","family":"Exact lookup","arg":"data","level":2,
+      "prompt":"data is [numbers, target]. The list is sorted and has distinct integers. The target is guaranteed to be present. Find it by narrowing the search interval, not scanning the list.",
+      "output":"Return the target's zero-based index.",
+      "hint":"The earliest legal insertion position is also the index when the target is present.",
+      "reference":"from bisect import bisect_left\n    bisect_left([2, 4, 7], 4)  # 1",
+      "solution":"from bisect import bisect_left\n\ndef solve(data):\n    numbers, target = data\n    return bisect_left(numbers, target)",
+      "why":"For a guaranteed match, the lower bound is its position."
+    }]
+  }
+]

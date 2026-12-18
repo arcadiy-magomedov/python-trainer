@@ -1,7 +1,7 @@
 use crate::catalog::Drill;
 
 const PATHS: &str = r#"Path objects | Python standard library
-root is a directory name (str), not the example dictionary. The trainer creates the files for you. No installation needed.
+root is a directory path (str), not the dictionary in the example. The trainer creates the files for you. Leave them unchanged.
     from pathlib import Path
     base = Path(root)
     p = base / "sub" / "notes.txt"
@@ -45,6 +45,9 @@ Directory traversal order is not guaranteed."#;
 
 impl Drill {
     pub fn reference(&self) -> String {
+        if let Some(card) = &self.reference {
+            return card.clone();
+        }
         let (base, variant) = self.id.split_once(':').unwrap_or((&self.id, ""));
         let mut sheet = match base {
             "log-errors" => format!("{PATHS}\n\n{READ_LINES}"),
@@ -52,22 +55,32 @@ impl Drill {
             _ => self.api_notes(base).to_owned(),
         };
         if !variant.is_empty() {
+            if base == "log-errors" && variant == "size" {
+                sheet.push_str("\n\nWorking with sequences | nested counts\nIf one log has three matching lines and another is empty, there are three error lines and two log files. Return [3, [2]].");
+                return sheet;
+            }
             if base == "log-errors" {
                 sheet.push_str(&format!("\n\n{RELATIVE}"));
             }
-            sheet.push_str("\n\nWorking with sequences\n    xs = ['a', 'b', 'c']\n");
+            sheet.push_str("\n\nWorking with sequences\n");
+            if let Some(example) = crate::recipes::operation_example(variant) {
+                sheet.push_str(&example);
+                sheet.push('\n');
+            }
+            sheet.push_str("    xs = ['a', 'b', 'c']\n");
             sheet.push_str(match variant {
                 "size"=> "    len(xs)  # 3\n    [3]      # a list containing one number",
                 "reverse"=> "    xs[::-1]  # ['c', 'b', 'a']; the step is -1",
                 "first"|"last"|"tail"|"middle"=> "    xs[:2]   # ['a', 'b']\n    xs[1:]   # ['b', 'c']\n    xs[-2:]  # ['b', 'c']\nSlices return lists even if empty. The stop position is excluded.",
-                "odd"|"alternate"=>"    xs[::2]   # ['a', 'c']\n    xs[1::2]  # ['b']\nThe third slice field is the step. Use + to join two lists.",
+                "odd"|"alternate"=>"    xs[::2]  # ['a', 'c']\n    xs[1::2]  # ['b']\nThe third slice field is the step. Index 0 is even. Use + to join two lists.",
                 "pairs"=>"    list(range(0, 5, 2))  # [0, 2, 4]\n    xs[2:4]  # ['c']; slicing past the end is safe",
                 "unique"=>"    'a' in xs  # True\n    xs.append('d')  # add at the end\nList membership works for dictionaries and lists too.",
                 "repeat"=>"    xs.extend(['d', 'e'])  # append both elements\n    ['x'] * 2  # ['x', 'x']",
-                _=>"    list(enumerate(xs))  # [(0, 'a'), (1, 'b'), (2, 'c')]\n    len(xs)  # 3\nA pair [i, value] is a list, not a tuple.",
+                "rank"=>"    list(enumerate(xs))  # [(0, 'a'), (1, 'b'), (2, 'c')]\nAt index 0, two items follow 'a'. At index 2, nothing follows 'c'. Keep this order; do not sort.",
+                _=>"    list(enumerate(xs))  # [(0, 'a'), (1, 'b'), (2, 'c')]\nA pair [i, value] is a list, not a tuple.",
             });
             if self.kind() == "csv" {
-                sheet.push_str("\n    import json\n    json.dumps(['x', 1], separators=(',', ':'))  # '[\"x\",1]'");
+                sheet.push_str("\n\nCSV output | one JSON value per row\n    import json\n    field = json.dumps(['x', 1], separators=(',', ':'))\n    writer.writerow([field])\nThe header stays separate. Even when the header has two columns, each data row in this variation has just one field.");
             }
         }
         sheet
@@ -161,10 +174,10 @@ The pager requests more pages during iteration. A page can be empty without bein
 HTTP failures
     from azure.core.exceptions import HttpResponseError
     try:
-        names = list(client.list_blobs())
+        blobs = list(client.list_blobs(name_starts_with=prefix))
     except HttpResponseError as err:
         print(err.status_code)
-Wrap iteration, not just pager creation. A bare raise inside except propagates the original error. range(2) allows two attempts."#
+Wrap iteration, not just pager creation. Start with an empty list on retry so you do not duplicate the first page. A bare raise inside except propagates the original error."#
             }
             "api-items" => {
                 r#"FastAPI | return an app, do not start a server
@@ -199,7 +212,7 @@ GROUP BY makes one output row per distinct key. Add ORDER BY n DESC, city ASC to
         a, b = await asyncio.gather(fetch("x"), fetch("y"))
         return [a, b]
     asyncio.run(demo())
-Calling an async function creates a coroutine. gather runs them together and keeps input order. For a list of calls use await asyncio.gather(*calls). asyncio.run belongs in the regular outer function."#
+Calling fetch creates a coroutine, not the finished result. await waits for a result while other tasks can run. gather starts the calls together and keeps input order. For a list of calls use await asyncio.gather(*calls). Call asyncio.run from the regular solve function."#
             }
             "test-max" => {
                 r#"Testing callables
@@ -215,7 +228,7 @@ fn is a function you can call. An assertion raises AssertionError on mismatch. A
     from itertools import groupby
     for key, values in groupby("aaba"):
         print(key, list(values))
-This prints three groups: aa, b, a. Each values iterator shares the input, so consume it before moving to the next group."#
+The groups are ['a', 'a'], ['b'] and ['a']. Read each group before moving to the next because they all share the same input iterator."#
             }
             "tasks" => {
                 r#"Ordered records

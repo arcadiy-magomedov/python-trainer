@@ -10,6 +10,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod vocabulary;
 
 use anyhow::Result;
 use app::App;
@@ -37,10 +38,11 @@ fn main() -> Result<()> {
         }
         let mut last = Instant::now();
         loop {
+            terminal.draw(|f| ui::draw(f, &app))?;
+            let has_event = event::poll(Duration::from_millis(100))?;
             app.tick(last.elapsed());
             last = Instant::now();
-            terminal.draw(|f| ui::draw(f, &app))?;
-            if event::poll(Duration::from_millis(100))? && app.event(event::read()?) {
+            if has_event && app.event(event::read()?) {
                 break;
             }
         }

@@ -1,6 +1,7 @@
 use crate::{
     app::{App, Screen},
     store::{Stats, Thread},
+    vocabulary::{APIS, Mode},
 };
 use ratatui::{
     prelude::*,
@@ -21,10 +22,131 @@ fn text<'a>(title: &'static str, body: impl Into<Text<'a>>) -> Paragraph<'a> {
         .wrap(Wrap { trim: false })
 }
 
+fn python_value(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(python_value)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(fields) => format!(
+            "{{{}}}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k:?}: {}", python_value(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => value.to_string(),
+    }
+}
+
+fn example(d: &crate::catalog::Drill) -> String {
+    let (arg, expected) = &d.cases[0];
+    let input = python_value(arg);
+    let result = python_value(expected);
+    match d.kind() {
+        "files" => format!("Files under root (path: contents): {input}\nExpected return: {result}"),
+        "csv" => format!("Rows in source: {input}\nRows to write to target: {result}"),
+        "api" => format!("Requests in order: {input}\nExpected responses [status, body]: {result}"),
+        "sqlite" => format!("Rows in sales: {input}\nExpected return: {result}"),
+        "sdk" => format!(
+            "Prefix: {}. Pages supplied by client: {}\nExpected return: {result}",
+            arg["prefix"],
+            python_value(&arg["pages"])
+        ),
+        "async" => format!(
+            "keys = {input}; successful calls produce 'row:' + key.\nExpected return: {result}"
+        ),
+        "counterexample" => {
+            format!("Example challenge: solve({input}). Any valid counterexample passes.")
+        }
+        "testing" => format!(
+            "Example: the first function finds the maximum; the second finds the minimum.\nExpected return: {result}"
+        ),
+        _ => format!("Example: solve({input}) -> {result}"),
+    }
+}
+
 fn prompt(app: &App) -> String {
     let d = &app.current().drill;
-    let (arg, expected) = &d.cases[0];
-    format!("{}\nExample: {} -> {}", d.prompt, arg, expected)
+    let goal = &app.session.goal;
+    let requirement = if goal.required() && !app.interview {
+        format!("API goal: use {}. F1 shows an example.\n", goal.label())
+    } else {
+        String::new()
+    };
+    let mut task = format!("{requirement}{}\n{}", d.instructions(), example(d));
+    if let Some(context) = &d.scenario {
+        task.push_str(&format!("\nBackground only: {context}"));
+    }
+    task
+}
+
+fn practice_keys(app: &App, area: Rect) -> String {
+    if app.run.is_some() {
+        return " Esc Cancel checks".into();
+    }
+    if app.interview {
+        return " F4 Task  F5 Run  F6 Submit  Esc Menu".into();
+    }
+    let s = &app.session;
+    let rewrite = s.solved && app.rewrite().is_some();
+    let mut keys = vec!["F1 Cheat sheet", "F2 Browse"];
+    if !s.solved || rewrite && s.goal.required() {
+        keys.push("F3 Skip");
+    }
+    keys.push("F4 Info");
+    if s.solved {
+        keys.push("F8 Compare");
+    } else {
+        keys.extend(["F5 Run", "F6 Submit", "F7 Hint", "F8 Reveal"]);
+    }
+    keys.push("F9 Files");
+    if !s.solved && s.attempts > 0 {
+        keys.push("F10 Explain failure");
+    }
+    keys.extend(["F12 Chat", "Ctrl+P APIs"]);
+    if s.solved {
+        if rewrite && s.goal.required() {
+            keys.push("Enter Rewrite");
+        } else {
+            if rewrite {
+                keys.push("W Rewrite");
+            }
+            keys.push("Enter Next");
+        }
+    }
+    keys.push("Esc Menu");
+    let mut bar = String::new();
+    let mut col = 0;
+    for key in keys {
+        if col + key.len() + 2 > usize::from(area.width) {
+            bar.push('\n');
+            col = 0;
+        }
+        let gap = if col == 0 { " " } else { "  " };
+        bar.push_str(gap);
+        bar.push_str(key);
+        col += gap.len() + key.len();
+    }
+    if bar.lines().count() > usize::from(area.height - 10) {
+        let action = match (s.solved, rewrite, s.goal.required()) {
+            (false, _, _) => "F5 Run  F6 Submit",
+            (true, true, true) => "F3 Skip  Enter Rewrite",
+            (true, true, false) => "W Rewrite  Enter Next",
+            _ => "F8 Compare  Enter Next",
+        };
+        return format!(" F1 Help  {action}\n F12 Chat  Ctrl+P APIs  Esc Menu");
+    }
+    bar
 }
 
 pub fn draw(f: &mut Frame, app: &App) {
@@ -36,10 +158,16 @@ pub fn draw(f: &mut Frame, app: &App) {
         );
         return;
     }
+    let keys = if app.screen == Screen::Practice {
+        practice_keys(app, area)
+    } else {
+        String::new()
+    };
+    let rows = (keys.lines().count() as u16).clamp(1, area.height - 10);
     let [top, body, bottom] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(rows),
     ])
     .areas(area);
     let s = &app.session;
@@ -79,23 +207,55 @@ pub fn draw(f: &mut Frame, app: &App) {
     let footer = match app.screen {
         Screen::Practice => {
             practice(f, body, app);
-            if app.run.is_some() {
-                " Esc Cancel checks"
-            } else if app.interview {
-                " Esc Menu   F4 Task   F5 Run   F6 Submit and end"
-            } else if s.solved {
-                " Enter Next   F12 Chat   F1 Cheat sheet   F8 Compare   F2 Browse   F4 Details   Esc Menu"
-            } else if s.attempts > 0 {
-                " F10 Explain failure  F12 Chat  F1 Cheat sheet  F6 Submit  F5 Run  F4 Details  Esc Menu"
-            } else if area.width < 74 {
-                " F1 Cheat sheet  F12 Chat  Esc Menu  F5 Run  F6 Submit  F4 Info  F7 Hint  F8 Reveal"
-            } else {
-                " F1 Cheat sheet  F12 Chat  Esc Menu  F2 Browse  F3 Skip  F4 Info  F5 Run  F6 Submit  F7 Hint  F8 Reveal"
-            }
+            keys.as_str()
         }
         Screen::Browse => {
             browse(f, body, app);
             " Enter Open   Left/Right Skill   S Focus skill   A Focus area   X All   Esc Back"
+        }
+        Screen::Vocabulary => {
+            let [list, detail] =
+                Layout::vertical([Constraint::Min(3), Constraint::Length(8)]).areas(body);
+            let api = &APIS[app.api_index];
+            let rows = APIS
+                .iter()
+                .map(|api| {
+                    let progress = app.learning.vocabulary.get(api);
+                    let status = progress.map_or("Not yet observed", |p| p.status());
+                    ListItem::new(format!("{status:<17} {}", api.label()))
+                })
+                .collect::<Vec<_>>();
+            let widget = List::new(rows)
+                .block(panel(" Python API vocabulary "))
+                .highlight_style(Style::new().black().on_cyan().bold())
+                .highlight_symbol("> ");
+            f.render_stateful_widget(
+                widget,
+                list,
+                &mut ListState::default().with_selected(Some(app.api_index)),
+            );
+            let stats = app.learning.vocabulary.get(api);
+            let title = format!(
+                " {} / {} passing uses in {} submissions ",
+                api.label(),
+                stats.map_or(0, |p| p.passes),
+                stats.map_or(0, |p| p.observed)
+            );
+            let notes = if stats.is_some_and(|p| p.passes > 0) {
+                format!(
+                    "{}\n\nTry recalling the syntax unaided. F1 during practice shows the example.",
+                    api.example.lines().next().unwrap_or_default()
+                )
+            } else {
+                api.example.to_owned()
+            };
+            f.render_widget(
+                Paragraph::new(notes)
+                    .block(panel(title))
+                    .wrap(Wrap { trim: false }),
+                detail,
+            );
+            " Up/Down Select   Enter Start targeted drill   Esc Back"
         }
         Screen::Dashboard => {
             let mut seen = std::collections::HashSet::new();
@@ -104,6 +264,15 @@ pub fn draw(f: &mut Frame, app: &App) {
                 app.focus.as_deref().unwrap_or("All skills"),
                 app.coach.label()
             )];
+            let pool = app.items.iter().filter(|e| !e.drill.manual_only());
+            let total = pool.clone().count();
+            let unseen = pool
+                .filter(|e| !app.learning.last_problem.contains_key(e.drill.root()))
+                .count();
+            rows.push(format!(
+                "{} of {total} distinct challenges explored. {unseen} still unseen.",
+                total - unseen
+            ));
             let now = crate::learning::now();
             for (i, item) in app.items.iter().enumerate() {
                 let skill = &item.skill;
@@ -148,7 +317,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         Screen::Coach => {
             let body_text = format!(
-                "{}\n\nEnter  Open chat\nE  Explain why my solution failed\nR  Review last submission\nT  Toggle offline / cancel request\nB  Start new call budget\n\nExplain and Review send your submitted code immediately. Chat uses the current task and last submission, never unsent editor changes. Calls may use Copilot credits.",
+                "{}\n\nEnter  Open chat\nE  Explain why my solution failed\nR  Review last submission\nT  Toggle offline / cancel request\n\nExplain and Review send your submitted code immediately. Chat uses the current task and last submission, never unsent editor changes. Calls may use Copilot credits.",
                 app.coach.label(),
             );
             f.render_widget(text(" Copilot ", body_text).scroll((app.scroll, 0)), body);
@@ -159,8 +328,20 @@ pub fn draw(f: &mut Frame, app: &App) {
             " Enter Send   Esc Editor   PgUp/PgDn Scroll   Shift+Enter New line"
         }
         Screen::Settings => {
-            f.render_widget(text(" Settings ",format!("{}\nInterview: {} minutes\nSeed: {}\nFocus: {}\nUnavailable adapters: {}\n\nSee README for optional packages and settings.toml. Changes apply on restart.",app.coach.label(),app.coach.config.interview_minutes,app.coach.config.seed,app.focus.as_deref().unwrap_or("All"),app.missing.join(", "))).scroll((app.scroll,0)),body);
-            " Esc Back"
+            let settings = format!(
+                "{}\nInterview: {} minutes\nSeed: {}\nFocus: {}\nUnavailable adapters: {}\n\nSee README for optional packages and settings.toml. Changes apply on restart.\n\nExercise test data: https://github.com/exercism/problem-specifications\n{}",
+                app.coach.label(),
+                app.coach.config.interview_minutes,
+                app.coach.config.seed,
+                app.focus.as_deref().unwrap_or("All"),
+                app.missing.join(", "),
+                include_str!("exercism/LICENSE")
+            );
+            f.render_widget(
+                text(" Settings and credits ", settings).scroll((app.scroll, 0)),
+                body,
+            );
+            " Up/Down Scroll   Esc Back"
         }
         Screen::Recover => {
             f.render_widget(
@@ -189,6 +370,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Menu => {
             let menu = [
                 "Enter   Resume",
+                "P   Python API vocabulary (Ctrl+P)",
                 "K   Technical cheat sheet (assisted before solving)",
                 "A   Learning dashboard",
                 "L   Submission history",
@@ -223,7 +405,13 @@ pub fn draw(f: &mut Frame, app: &App) {
         }
         Screen::Reference => {
             let d = &app.current().drill;
-            let sheet = d.reference();
+            let sheet = if s.goal.required() {
+                format!("{}\n\n{}", s.goal.lesson(), d.reference())
+            } else if let Some(goal) = app.rewrite() {
+                format!("{}\n\n{}", goal.lesson(), d.reference())
+            } else {
+                d.reference()
+            };
             let mut heading = true;
             let lines = sheet
                 .lines()
@@ -252,7 +440,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             " Esc Back   Up/Down or PgUp/PgDn Scroll   Home Top   F1 Close"
         }
         Screen::ConfirmReveal => {
-            f.render_widget(text(" Reveal solution? ", "This marks the drill as assisted. Closing the solution resets your editor to the starter so you can rewrite it from memory.\n\nY  Reveal and rewrite\nN  Keep working"),body);
+            f.render_widget(text(" Reveal solution? ", "Revealing counts as help. When you close the solution, both editor files will reset so you can try again from memory.\n\nY  Reveal and rewrite\nN  Keep working"),body);
             " Y Reveal   Esc Back"
         }
         Screen::Solution => {
@@ -275,9 +463,18 @@ pub fn draw(f: &mut Frame, app: &App) {
                 .scroll((app.scroll, 0)),
                 left,
             );
+            let comparison = if s.goal.required() {
+                format!(
+                    "{}\n\nGeneral solution (may use a different API):\n{}\n\n{}",
+                    s.goal.lesson(),
+                    d.solution,
+                    d.why
+                )
+            } else {
+                format!("{}\n\n{}", d.solution, d.why)
+            };
             f.render_widget(
-                text(" Idiomatic Python ", format!("{}\n\n{}", d.solution, d.why))
-                    .scroll((app.scroll, 0)),
+                text(" Idiomatic Python ", comparison).scroll((app.scroll, 0)),
                 right,
             );
             if s.solved {
@@ -309,7 +506,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             " Up/Down Scroll   Esc Back"
         }
     };
-    f.render_widget(footer.black().on_cyan(), bottom);
+    f.render_widget(Paragraph::new(footer).black().on_cyan(), bottom);
 }
 
 fn chat(f: &mut Frame, body: Rect, app: &App) {
@@ -359,16 +556,35 @@ fn chat(f: &mut Frame, body: Rect, app: &App) {
 
 fn practice(f: &mut Frame, body: Rect, app: &App) {
     let s = &app.session;
+    let result;
     let msg = if app.run.is_some() {
         "Running Python..."
+    } else if let Some(goal) = app.rewrite() {
+        result = format!(
+            "Correct. {} {}.\n{}",
+            if s.goal.required() {
+                "API goal still open: use"
+            } else {
+                "Try a rewrite with"
+            },
+            goal.label(),
+            app.message
+        );
+        &result
+    } else if s.solved && s.goal.mode != Mode::Free {
+        result = format!("Correct. You used {}.\n{}", s.goal.label(), app.message);
+        &result
     } else {
         &app.message
     };
     let min_height = if body.height >= 16 { 5 } else { 3 };
     let feedback_height =
         (msg.lines().count() as u16 + 2).clamp(min_height, (body.height / 3).max(min_height));
+    let description = Paragraph::new(prompt(app)).wrap(Wrap { trim: false });
+    let needed = description.line_count(body.width.saturating_sub(2)) as u16 + 2;
+    let max_height = body.height.saturating_sub(feedback_height + 7).max(4);
     let [task, code, results] = Layout::vertical([
-        Constraint::Length(if body.height >= 19 { 6 } else { 4 }),
+        Constraint::Length(needed.min(max_height)),
         Constraint::Min(3),
         Constraint::Length(feedback_height),
     ])
@@ -377,18 +593,21 @@ fn practice(f: &mut Frame, body: Rect, app: &App) {
         " Interview task ".into()
     } else {
         format!(
-            " {} / {}  {} ",
-            s.index + 1,
-            app.items.len(),
+            " {}  |  {} ",
+            if app.current().drill.manual_only() {
+                "Remix / F3 new challenge"
+            } else {
+                app.current().drill.format()
+            },
             app.current().drill.title
         )
     };
-    f.render_widget(
-        Paragraph::new(prompt(app))
-            .wrap(Wrap { trim: false })
-            .block(panel(title)),
-        task,
-    );
+    let title = if needed > task.height {
+        format!(" F4 Full task | {title}")
+    } else {
+        title
+    };
+    f.render_widget(description.block(panel(title)), task);
     let frame = panel(if app.in_helpers {
         " helpers.py  /  F9 exercise.py "
     } else {
@@ -433,12 +652,20 @@ fn browse(f: &mut Frame, body: Rect, app: &App) {
             } else {
                 "[ ]"
             };
-            let source = if e.drill.origin.is_some() { " +AI" } else { "" };
+            let source = if e.drill.manual_only() {
+                "Manual remix"
+            } else if e.drill.origin.as_deref() == Some("Exercism") {
+                "Exercism"
+            } else if e.drill.featured() {
+                "Copilot example"
+            } else {
+                ""
+            };
             ListItem::new(format!(
-                "{marker} {:<28} {} / {}{source}",
+                "{marker} {:<28} {:<9} {}  {source}",
                 e.drill.title,
-                e.skill.name,
-                crate::learning::LEVELS[e.drill.level]
+                e.drill.format(),
+                e.skill.name
             ))
         })
         .collect::<Vec<_>>();

@@ -5,17 +5,19 @@
       {
         "id":"csv-columns","title":"Export active contacts","family":"CSV reports","arg":"source, target","adapter":"csv",
         "prerequisites":["Filter and transform"],
-        "prompt":"Read UTF-8 CSV from source (name,active header). Write a CSV with header name and the names where active equals yes. Keep order and input intact. Example shows rows.",
-        "hint":"Open both files with newline='' and encoding='utf-8'. csv.DictReader handles quoted commas.",
+        "prompt":"source and target are file paths. Read the UTF-8 CSV at source (columns: name, active). Keep rows where active is exactly 'yes'. Build one [name] row per match, in input order. Leave source unchanged.",
+        "output":"Write a UTF-8 CSV to target with the header name followed by the matching rows. Write the header even if none match.",
+        "hint":"Open both files with newline='' and encoding='utf-8'. csv.DictReader handles names containing commas. A single field is still a row: [name].",
         "solution":"import csv\n\ndef solve(source, target):\n    with open(source, newline='', encoding='utf-8') as src, open(target, 'w', newline='', encoding='utf-8') as dst:\n        writer = csv.writer(dst)\n        writer.writerow(['name'])\n        for row in csv.DictReader(src):\n            if row['active'] == 'yes':\n                writer.writerow([row['name']])",
         "why":"DictReader uses column names, and csv.writer handles quoting and embedded newlines.",
         "cases":[[[["name","active"],["Sam","yes"],["Jo","no"]],[["name"],["Sam"]]],[[["name","active"]],[["name"]]],[[["name","active"],["Lee, Pat","yes"],["Zoe","yes"]],[["name"],["Lee, Pat"],["Zoe"]]]]
       },
       {
-        "id":"csv-total","title":"Total invoices","family":"CSV reports","arg":"source, target","adapter":"csv",
+        "id":"csv-total","title":"Total invoices by name","family":"CSV reports","arg":"source, target","adapter":"csv",
         "prerequisites":["Aggregate by key"],
-        "prompt":"Read a UTF-8 CSV (name,amount header; integer amounts). Write name,total CSV sorted by name, one sum per name. Leave source intact.",
-        "hint":"Use csv.reader and skip the header. Write rows from sorted(totals.items()).",
+        "prompt":"source and target are file paths. Read the UTF-8 CSV at source (columns: name, amount). Sum integer amounts per name. Build rows [name, total] sorted by name, with each total written as a string. Leave source unchanged.",
+        "output":"Write a UTF-8 CSV to target with the header name,total followed by those rows. Always include the header.",
+        "hint":"Read amounts as integers before adding them. sorted(totals.items()) orders the rows by name.",
         "solution":"import csv\n\ndef solve(source, target):\n    totals = {}\n    with open(source, newline='', encoding='utf-8') as src:\n        rows = csv.reader(src)\n        next(rows)\n        for name, value in rows:\n            totals[name] = totals.get(name, 0) + int(value)\n    with open(target, 'w', newline='', encoding='utf-8') as dst:\n        writer = csv.writer(dst)\n        writer.writerow(['name','total'])\n        writer.writerows(sorted(totals.items()))",
         "why":"Accumulate in one pass and sort only the unique keys.",
         "cases":[[[["name","amount"],["Jay","3"],["Jay","4"]],[["name","total"],["Jay","7"]]],[[["name","amount"]],[["name","total"]]],[[["name","amount"],["Z","1"],["A,B","-2"]],[["name","total"],["A,B","-2"],["Z","1"]]]]
@@ -26,12 +28,13 @@
     "skill":{"area":"SDKs & integrations","topic":"Azure Blob Storage","name":"Paginate and retry"},
     "drills":[
       {
-        "id":"blob-list","title":"List a container","family":"Paged reads","arg":"client, prefix","adapter":"sdk",
+        "id":"blob-list","title":"List Azure blobs across pages","family":"Paged reads","arg":"client, prefix","adapter":"sdk",
         "prerequisites":["Filter and transform"],
-        "prompt":"Use the provided Azure ContainerClient.list_blobs(name_starts_with=prefix). Return all blob names in page order. On HTTP 503 restart the listing once, then return None on a second 503. Propagate other errors.",
-        "hint":"Iterating the SDK pager loads subsequent pages. Catch azure.core.exceptions.HttpResponseError around the iteration.",
+        "prompt":"client is a simulated Azure ContainerClient. Request blobs using name_starts_with=prefix. Collect names in service order across all pages, even if a page is empty. On HTTP 503, discard partial results and restart once. Let other errors propagate.",
+        "output":"Return the list of names on success, or None if the retry also gets HTTP 503.",
+        "hint":"client.list_blobs returns a pager. Catch HttpResponseError around the whole loop because reading the next page can fail too.",
         "solution":"from azure.core.exceptions import HttpResponseError\n\ndef solve(client, prefix):\n    for attempt in range(2):\n        try:\n            return [b.name for b in client.list_blobs(name_starts_with=prefix)]\n        except HttpResponseError as error:\n            if error.status_code != 503:\n                raise\n    return None",
-        "why":"Materializing inside the retry boundary handles late errors without retaining partial results.",
+        "why":"Building a new list on each attempt avoids counting the first page twice after a retry.",
         "cases":[[{"prefix":"a/","pages":[["a/z"],["a/b"]]},["a/z","a/b"]],[{"prefix":"q","pages":[[],["q1"],[],["q2"]]},["q1","q2"]],[{"prefix":"z","pages":[["z"],["zz"]],"failures":1},["z","zz"]],[{"prefix":"x","pages":[["x"],["xy"]],"failures":2},null]]
       }
     ]
@@ -42,10 +45,11 @@
       {
         "id":"api-items","title":"Build a small item API","family":"HTTP state","arg":"","adapter":"api",
         "prerequisites":["Aggregate by key"],
-        "prompt":"Return a new FastAPI app. PUT /items/{key} upserts JSON {name: str}; GET and DELETE read/remove it. All return the stored object (200). Missing GET/DELETE: 404. Invalid body: 422. Example lists requests and [status, body] results.",
-        "hint":"Define a Pydantic BaseModel and close over a dictionary inside solve. Raise HTTPException for missing keys.",
+        "prompt":"Create a FastAPI app with an empty store. At /items/{key}, PUT creates or replaces an item with a string field 'name', GET reads it and DELETE removes it. On success respond with 200 and the item, including the item just deleted. Use 404 for missing GET or DELETE keys and 422 for an invalid PUT body.",
+        "output":"Return the app from solve(). The trainer sends the requests. Do not start a server.",
+        "hint":"Create a dictionary inside solve so the routes share it. Define the request body with Pydantic BaseModel. Raise HTTPException for missing keys.",
         "solution":"from fastapi import FastAPI, HTTPException\nfrom pydantic import BaseModel\n\nclass Item(BaseModel):\n    name: str\n\ndef solve():\n    app = FastAPI()\n    items = {}\n\n    @app.put('/items/{key}')\n    def put(key: str, item: Item):\n        items[key] = item\n        return item\n\n    @app.get('/items/{key}')\n    def get(key: str):\n        if key not in items:\n            raise HTTPException(404)\n        return items[key]\n\n    @app.delete('/items/{key}')\n    def delete(key: str):\n        get(key)\n        return items.pop(key)\n\n    return app",
-        "why":"The factory owns state per app, and a typed body delegates validation to FastAPI.",
+        "why":"Each call to solve creates an empty store. The routes share that store, and FastAPI checks the request body against the model.",
         "cases":[
           [[["PUT","/items/a",{"name":"Pen"}],["GET","/items/a"]],[[200,{"name":"Pen"}],[200,{"name":"Pen"}]]],
           [[["GET","/items/a"],["PUT","/items/a",{}],["DELETE","/items/b"]],[[404,null],[422,null],[404,null]]],

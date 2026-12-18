@@ -1,0 +1,419 @@
+[
+  {
+    "parent":"even-squares","id":"rescue","family":"Coordinate filters","title":"Rescue drone","arg":"data",
+    "prompt":"data is [fuel, signals]. Each signal is [name, x, y]. A drone starts at (0, 0), can move only horizontally or vertically, and must fly back. Each step costs one fuel. Check each rescue independently with a full tank.",
+    "output":"Return the names it can reach and return from, in signal order. Using the last unit of fuel is allowed.",
+    "hint":"Add the absolute coordinates for the one-way distance. Remember the return trip.",
+    "reference":"Distance on a grid\n    abs(-3)  # 3\n    for name, x, y in signals:\n        print(name, x, y)\nA point one step west and two north takes three steps to reach.",
+    "solution":"def solve(data):\n    fuel, signals = data\n    return [name for name, x, y in signals if 2 * (abs(x) + abs(y)) <= fuel]",
+    "why":"Each rescue starts at the origin. Comparing the full round trip avoids rounding on odd fuel amounts.",
+    "cases":[[[6,[["Ada",2,1],["Jay",4,0]]],["Ada"]],[[0,[["Base",0,0],["X",-1,0]]],["Base"]],[[5,[["A",-2,-1],["B",-1,1]]],["B"]],[[3,[]],[]]]
+  },
+  {
+    "parent":"clean-labels","id":"backstage","family":"Access rules","title":"Backstage passes","arg":"badges","level":1,
+    "prompt":"Only badges starting with 'vip:' after trimming outer whitespace get in. Ignore case in the prefix. Keep the rest of the badge as the name, trimmed but with its original capitalization. Reject empty names.",
+    "output":"Fix the guest list. Return the names in input order.",
+    "starter":"def solve(badges):\n    guests = []\n    for badge in badges:\n        badge = badge.lower()\n        if 'vip:' in badge:\n            guests.append(badge[4:])\n    return guests",
+    "hint":"Change case only on the part you compare.",
+    "reference":"Compare a prefix\n    'VIP:May'[:4].lower()  # 'vip:'\n    'VIP:May'[4:]          # 'May'\n    '   '.strip()          # ''",
+    "solution":"def solve(badges):\n    guests = []\n    for badge in badges:\n        clean = badge.strip()\n        name = clean[4:].strip()\n        if clean[:4].lower() == 'vip:' and name:\n            guests.append(name)\n    return guests",
+    "why":"Slicing the original string preserves the name while keeping the prefix check case-insensitive.",
+    "cases":[[[" VIP: Ada ","vip:JO","guest:Bob"],["Ada","JO"]],[["notvip:T","vip:   ","vIp:Dr:Who"],["Dr:Who"]],[[],[]]]
+  },
+  {
+    "parent":"word-counts","id":"anagram","family":"Multiset equality","title":"Spy aliases","arg":"names",
+    "prompt":"Two spies claim their aliases use exactly the same letters. names contains two strings of English letters and spaces. Ignore spaces and case, but count every repeated letter.",
+    "output":"Return True if you can rearrange the first alias into the second, otherwise False.",
+    "hint":"Compare how many times each letter appears, not just which letters appear.",
+    "reference":"Letter inventories\n    from collections import Counter\n    Counter('aba')  # {'a': 2, 'b': 1}\n    'A B'.lower().replace(' ', '')  # 'ab'\nTwo counters compare equal if their counts match.",
+    "solution":"from collections import Counter\n\ndef solve(names):\n    a, b = names\n    def letters(s):\n        return Counter(s.lower().replace(' ', ''))\n    return letters(a) == letters(b)",
+    "why":"A set loses repeated letters. Counting preserves multiplicity without sorting either name.",
+    "cases":[[["Dormitory","Dirty room"],true],[["AAB","abb"],false],[[""," "],true],[["Iris","Siri"],true],[["No","Noon"],false]]
+  },
+  {
+    "parent":"ledger","id":"auction","family":"Tie breaking","title":"Last bid wins?","arg":"bids","level":1,
+    "prompt":"Each bid is [bidder, amount]. A bidder's latest bid replaces their previous one, even if lower. The highest final bid wins. Break ties by the alphabetically smallest name.",
+    "output":"Repair the auction. Return the winner's name, or None for no bids.",
+    "starter":"def solve(bids):\n    if not bids:\n        return None\n    return max(bids, key=lambda bid: bid[1])[0]",
+    "hint":"Keep only each person's final bid before comparing bidders.",
+    "reference":"Replacing values and choosing a minimum\n    d = dict([['a', 3], ['a', 1]])  # {'a': 1}\n    min(['b', 'a'])  # 'a'\nA key function can return a tuple. Python compares the first field before breaking ties on the next.",
+    "solution":"def solve(bids):\n    final = dict(bids)\n    return min(final, key=lambda name: (-final[name], name), default=None)",
+    "why":"The dictionary retains the last value for each name. Negating the price lets min select the highest bid and the smallest name together.",
+    "cases":[[[["Jo",9],["Max",5],["Jo",2]],"Max"],[[["Z",5],["A",5]],"A"],[[],null],[[["Z",0]],"Z"]]
+  },
+  {
+    "parent":"headers","id":"radio","family":"Command routing","title":"Mission control","arg":"message",
+    "prompt":"A radio message starts with a command, followed by an optional argument. Trim outer spaces and split at the first space. Uppercase the command. Remove leading spaces from the argument but preserve internal spaces and case.",
+    "output":"Return [command, argument]. Use '' when there is no argument and [] for a blank message.",
+    "hint":"Separate the first word from the remainder without splitting the argument into words.",
+    "reference":"Split at one space\n    'go north west'.partition(' ')  # ('go', ' ', 'north west')\n    '  x'.lstrip()  # 'x'\n    'go'.upper()    # 'GO'",
+    "solution":"def solve(message):\n    command, _, arg = message.strip().partition(' ')\n    return [command.upper(), arg.lstrip()] if command else []",
+    "why":"partition leaves every word after the first delimiter in a single string.",
+    "cases":[["send   Dock  Seven",["SEND","Dock  Seven"]],["  abort  ",["ABORT",""]],["   ",[]],["Go North",["GO","North"]]]
+  },
+  {
+    "parent":"domains","id":"airtime","family":"Clock arithmetic","title":"Midnight flight","arg":"ticket","level":1,
+    "prompt":"ticket is 'departure-arrival'. Both times are valid 24-hour HH:MM values in the same time zone. A flight lasts less than a day. An earlier arrival time means the flight crossed midnight.",
+    "output":"Repair the duration calculator. Return the elapsed minutes. Equal times mean 0.",
+    "starter":"def solve(ticket):\n    start, end = ticket.split('-')\n    return int(end.replace(':', '')) - int(start.replace(':', ''))",
+    "hint":"Convert each clock reading to minutes since midnight before subtracting.",
+    "reference":"Clock arithmetic\n    hours, sep, minutes = '12:34'.partition(':')\n    int('09')  # 9\n    -1 % 60    # 59\nThere are 1440 minutes in a day.",
+    "solution":"def solve(ticket):\n    def minutes(value):\n        h, _, m = value.partition(':')\n        return int(h) * 60 + int(m)\n    start, _, end = ticket.partition('-')\n    return (minutes(end) - minutes(start)) % 1440",
+    "why":"Modulo one day wraps a negative difference into the correct overnight duration.",
+    "cases":[["23:50-00:15",25],["08:55-10:05",70],["00:00-00:00",0],["20:01-20:00",1439]]
+  },
+  {
+    "parent":"headers","id":"incident","family":"Event reconstruction","title":"Find the first failure","arg":"events","level":2,
+    "prompt":"Each event is 'service:severity:message'. The message may contain colons. Ignore lines missing a separator or a service name. Only severity 'ERROR' counts. Keep the first error per service.",
+    "output":"Return a dictionary mapping each affected service to its first full error message, even if that message is empty.",
+    "hint":"Split at most twice. Inserting a default for a missing service avoids overwriting an earlier message.",
+    "reference":"Splitting with a limit\n    'a:b:c:d'.split(':', 2)  # ['a', 'b', 'c:d']\n    d = {}\n    d.setdefault('x', 4)  # 4\n    d.setdefault('x', 5)  # still 4",
+    "solution":"def solve(events):\n    failures = {}\n    for event in events:\n        service, _, rest = event.partition(':')\n        severity, sep, message = rest.partition(':')\n        if service and sep and severity == 'ERROR':\n            failures.setdefault(service, message)\n    return failures",
+    "why":"The first two separators have special meanings. Every later colon is part of the message.",
+    "cases":[[["api:INFO:ok","db:ERROR:disk:full","db:ERROR:retry"],{"db":"disk:full"}],[["oops","api:ERROR",":ERROR:x"],{}],[["q:ERROR:","q:ERROR:later","a:ERROR:1:2"],{"q":"","a":"1:2"}]]
+  },
+  {
+    "parent":"first-repeat","id":"loop-route","family":"Cycle detection","title":"Escape the portal maze","arg":"portals",
+    "prompt":"Start in room 'A'. portals maps each room to the next room. A room missing from the dictionary is an exit. A repeated room means you are trapped.",
+    "output":"Return the exit room's name or None if the route loops.",
+    "hint":"Record each room before following its outgoing portal.",
+    "reference":"Visited rooms\n    visited = set()\n    visited.add('B')\n    'B' in visited  # True\n    exits = {'A': 'B'}\n    exits['A']      # 'B'",
+    "solution":"def solve(portals):\n    visited = set()\n    room = 'A'\n    while room in portals:\n        if room in visited:\n            return None\n        visited.add(room)\n        room = portals[room]\n    return room",
+    "why":"Only rooms on the route matter. An unreachable loop cannot trap you.",
+    "cases":[[{"A":"B","B":"C"},"C"],[{"A":"A"},null],[{"A":"B","B":"C","C":"B"},null],[{"X":"X"},"A"],[{},"A"]]
+  },
+  {
+    "parent":"pair","id":"signal-gap","family":"Nearest repeat","title":"Intercept a replay","arg":"codes","level":1,
+    "prompt":"A repeated transmission may be a replay attack. Measure the distance between two equal codes by subtracting their zero-based positions.",
+    "output":"Fix the detector. Return the smallest distance between equal codes, or None if all codes are distinct.",
+    "starter":"def solve(codes):\n    first = {}\n    best = None\n    for i, code in enumerate(codes):\n        if code in first:\n            gap = i - first[code]\n            best = gap if best is None else min(best, gap)\n        first.setdefault(code, i)\n    return best",
+    "hint":"For the closest match, do you need the first occurrence or the most recent one?",
+    "reference":"Track indices\n    list(enumerate('xyx'))  # [(0, 'x'), (1, 'y'), (2, 'x')]\n    positions[key] = i  # insert or replace",
+    "solution":"def solve(codes):\n    last = {}\n    best = None\n    for i, code in enumerate(codes):\n        if code in last:\n            gap = i - last[code]\n            best = gap if best is None else min(gap, best)\n        last[code] = i\n    return best",
+    "why":"Only adjacent occurrences of the same code can yield its minimum gap.",
+    "cases":[[["a","b","a","a"],1],[[1,2,3],null],[[],null],[[1,2,1,3,2],2]]
+  },
+  {
+    "parent":"json-lines","id":"patches","family":"Patch replay","title":"Restore a crashed session","arg":"patches",
+    "prompt":"Start with an empty dictionary. Each string is a JSON update. Ignore invalid JSON and non-objects. Top-level keys replace earlier values. A null value deletes that key, even if it is absent.",
+    "output":"Return the final dictionary. A nested object replaces its entire previous value.",
+    "hint":"Apply the updates in order. Check for None explicitly: False and 0 are valid values.",
+    "reference":"Apply an update\n    import json\n    json.loads('{\"x\":null}')  # {'x': None}\n    state.pop('x', None)  # deleting a missing key is OK",
+    "solution":"import json\n\ndef solve(patches):\n    state = {}\n    for raw in patches:\n        try:\n            patch = json.loads(raw)\n        except json.JSONDecodeError:\n            continue\n        if isinstance(patch, dict):\n            for key, value in patch.items():\n                if value is None:\n                    state.pop(key, None)\n                else:\n                    state[key] = value\n    return state",
+    "why":"Replaying updates in order makes the last update decisive. Only null means deletion.",
+    "cases":[[["{\"xp\":7,\"map\":\"cave\"}","{\"xp\":9,\"map\":null}"],{"xp":9}],[["bad","[]","{\"a\":false,\"b\":0,\"c\":null}"],{"a":false,"b":0}],[["{\"x\":{\"a\":1}}","{\"x\":{\"b\":2}}"],{"x":{"b":2}}],[[],{}]]
+  },
+  {
+    "parent":"json-names","id":"vault","family":"Nested lookup","title":"Open a nested vault","arg":"data","level":1,
+    "prompt":"data is [json_text, path]. The text is valid JSON. Each string in path names a key to follow in the current dictionary. An empty path refers to the entire decoded value.",
+    "output":"Return the value at the path, or None for a missing key or a step through a non-dictionary.",
+    "starter":"import json\n\ndef solve(data):\n    text, path = data\n    node = json.loads(text)\n    for key in path:\n        node = node[key] or None\n    return node",
+    "hint":"Before looking up a key check that the current node is a dictionary. Zero is a valid result.",
+    "reference":"Nested data\n    import json\n    node = json.loads('{\"box\":{\"pin\":0}}')\n    isinstance(node, dict)  # True\n    node.get('other')  # None",
+    "solution":"import json\n\ndef solve(data):\n    text, path = data\n    node = json.loads(text)\n    for key in path:\n        if not isinstance(node, dict):\n            return None\n        node = node.get(key)\n    return node",
+    "why":"A missing key and a false but present value are different cases.",
+    "cases":[[["{\"box\":{\"pin\":0}}",["box","pin"]],0],[["{\"x\":[]}",["x","a"]],null],[["{}",["x"]],null],[["[1,2]",[]],[1,2]]]
+  },
+  {
+    "parent":"text-paths","id":"clones","family":"Content deduplication","title":"Find the cloned evidence","arg":"root","files":true,
+    "prompt":"Two files are clones if their complete contents are identical, regardless of name. Search all files under root recursively. Do not change them.",
+    "output":"Return the number of redundant copies. Three identical files contribute two redundant copies.",
+    "hint":"Remember the contents, not the file names. Count each copy after the first.",
+    "reference":"Compare bytes\n    from pathlib import Path\n    for p in Path(root).rglob('*'):\n        if p.is_file():\n            print(p.read_bytes())\nBytes can be stored in a set.",
+    "solution":"from pathlib import Path\n\ndef solve(root):\n    seen = set()\n    copies = 0\n    for p in Path(root).rglob('*'):\n        if p.is_file():\n            data = p.read_bytes()\n            copies += data in seen\n            seen.add(data)\n    return copies",
+    "why":"Using bytes as the key compares exact file contents. For very large files, compare sizes before reading.",
+    "cases":[[{"a":"cat","folder/b":"cat","c":"fox"},1],[{"a":"","b":"","x/c":"","d":"A","q":"A"},3],[{},0],[{"1":"x","2":"x\n"},0]]
+  },
+  {
+    "parent":"log-errors","id":"beacon","family":"Relative paths","title":"Locate the nearest beacon","arg":"root","files":true,"level":1,
+    "prompt":"Find files named exactly beacon.txt anywhere below root. Choose the one with the fewest parent folders below root. Break ties by the alphabetically smallest relative path using '/' separators.",
+    "output":"Repair the locator. Return the chosen relative path, or None if no beacon exists.",
+    "starter":"from pathlib import Path\n\ndef solve(root):\n    paths = [p.relative_to(root).as_posix() for p in Path(root).rglob('*') if p.name == 'beacon.txt']\n    return min(paths, default=None)",
+    "hint":"Ignore directories. Compare depth before comparing the path strings.",
+    "reference":"Relative paths\n    from pathlib import Path\n    Path('x/y').parts  # ('x', 'y')\n    'a/b/c'.count('/')  # 2\n    min(values, key=len, default=None)",
+    "solution":"from pathlib import Path\n\ndef solve(root):\n    paths = (p.relative_to(root).as_posix() for p in Path(root).rglob('*') if p.is_file() and p.name == 'beacon.txt')\n    return min(paths, key=lambda s: (s.count('/'), s), default=None)",
+    "why":"The number of separators measures depth, not the number of characters in a path.",
+    "cases":[[{"a/b/beacon.txt":"x","z/beacon.txt":"y"},"z/beacon.txt"],[{"beacon.txt/a":"","q/BEACON.TXT":""},null],[{"c/beacon.txt":"","b/beacon.txt":""},"b/beacon.txt"],[{"beacon.txt":"","b/beacon.txt":""},"beacon.txt"]]
+  },
+  {
+    "parent":"log-errors","id":"fragments","family":"File assembly","title":"Reassemble the black box","arg":"root","files":true,"level":2,
+    "prompt":"A recorder scattered UTF-8 files across subfolders. A fragment has a decimal number as its stem and the exact extension .part. Fragment numbers are unique. Ignore all other files.",
+    "output":"Return their contents joined without separators in numeric filename order. Preserve whitespace. Return '' when no fragments exist.",
+    "hint":"Sorting file names as strings puts 10 before 2. Sort by the integer stem.",
+    "reference":"Read a numbered file\n    from pathlib import Path\n    p = Path('12.part')\n    p.stem.isdecimal()  # True\n    p.suffix  # '.part'\n    with p.open(encoding='utf-8') as f:\n        text = f.read()",
+    "solution":"from pathlib import Path\n\ndef solve(root):\n    parts = []\n    for p in Path(root).rglob('*'):\n        if p.is_file() and p.suffix == '.part' and p.stem.isdecimal():\n            with p.open(encoding='utf-8') as f:\n                parts.append((int(p.stem), f.read()))\n    return ''.join(text for _, text in sorted(parts))",
+    "why":"Sort by numeric fragment ID, then join once rather than rebuilding a long string in the loop.",
+    "cases":[[{"10.part":"world","a/2.part":"hello ","3.txt":"!"},"hello world"],[{"x.part":"no","4.PART":"no"},""],[{"0.part":" A","2.part":"\n","z/7.part":"B"}," A\nB"],[{},""]]
+  },
+  {
+    "parent":"csv-columns","id":"relay","family":"Event reconciliation","title":"Who is still on the mountain?","arg":"source, target","adapter":"csv",
+    "prompt":"The UTF-8 CSV source has columns hiker,event. In time order, OUT means a hiker leaves camp; IN means they return. Everyone starts in camp. Repeated events are allowed.",
+    "output":"Write a UTF-8 CSV to target with header missing and one row per hiker still out, sorted by name. Do not change source.",
+    "hint":"Use add for OUT and discard for IN. A second IN must not raise an exception.",
+    "reference":"Read named columns with csv.DictReader. Use newline='' for CSV files.\n    crew = set()\n    crew.add('A')\n    crew.discard('B')  # no error\n    writer.writerow(['A'])",
+    "solution":"import csv\n\ndef solve(source, target):\n    away = set()\n    with open(source, newline='', encoding='utf-8') as f:\n        for row in csv.DictReader(f):\n            if row['event'] == 'OUT':\n                away.add(row['hiker'])\n            else:\n                away.discard(row['hiker'])\n    with open(target, 'w', newline='', encoding='utf-8') as f:\n        writer = csv.writer(f)\n        writer.writerow(['missing'])\n        writer.writerows([name] for name in sorted(away))",
+    "why":"A set models who is away right now. Neither a double departure nor a repeated arrival changes the answer.",
+    "cases":[[[["hiker","event"],["Mo","OUT"],["Li","OUT"],["Mo","IN"]],[["missing"],["Li"]]],[[["hiker","event"],["Z","OUT"],["A,B","OUT"],["Z","OUT"]],[["missing"],["A,B"],["Z"]]],[[["hiker","event"],["A","IN"]],[["missing"]]]]
+  },
+  {
+    "parent":"csv-total","id":"podium","family":"Competition ranking","title":"Fix the race podium","arg":"source, target","adapter":"csv","level":1,
+    "prompt":"source is a UTF-8 CSV with columns racer,seconds. Times are positive integers. Lower is faster. All racers tied for first place win.",
+    "output":"Write a UTF-8 CSV to target with header winner and one row per winner in input order. For no racers write only the header. Leave source unchanged.",
+    "starter":"import csv\n\ndef solve(source, target):\n    with open(source, encoding='utf-8', newline='') as f:\n        rows = list(csv.DictReader(f))\n    best = min(row['seconds'] for row in rows)\n    with open(target, 'w', encoding='utf-8', newline='') as f:\n        writer = csv.writer(f)\n        writer.writerow(['winner'])\n        for row in rows:\n            if row['seconds'] == best:\n                writer.writerow([row['racer']])",
+    "hint":"CSV fields are strings. Check what min does with '10', '9' and an empty input.",
+    "reference":"Minimum with a fallback\n    min([9, 10])  # 9\n    min([], default=None)  # None\n    int('09')  # 9",
+    "solution":"import csv\n\ndef solve(source, target):\n    with open(source, encoding='utf-8', newline='') as f:\n        rows = [(r['racer'], int(r['seconds'])) for r in csv.DictReader(f)]\n    best = min((t for _, t in rows), default=None)\n    with open(target, 'w', encoding='utf-8', newline='') as f:\n        writer = csv.writer(f)\n        writer.writerow(['winner'])\n        writer.writerows([name] for name, t in rows if t == best)",
+    "why":"Converting once prevents lexical comparisons. A separate pass preserves all ties.",
+    "cases":[[[["racer","seconds"],["Jay","10"],["Al","9"]],[["winner"],["Al"]]],[[["racer","seconds"]],[["winner"]]],[[["racer","seconds"],["Bee","4"],["A","04"]],[["winner"],["Bee"],["A"]]]]
+  },
+  {
+    "parent":"blob-list","id":"backups","family":"Snapshot selection","title":"Recover the latest snapshot","arg":"client, prefix","adapter":"sdk",
+    "prompt":"Use the supplied Azure ContainerClient to list blobs with the given prefix. A valid backup is named prefix followed by decimal digits and '.bak'. Ignore unrelated blobs. Backup numbers are unique.",
+    "output":"Return the full blob name with the largest backup number, or None if there is no backup. Read every page, including empty pages.",
+    "hint":"Remove the prefix and extension before comparing backup numbers as integers.",
+    "reference":"Blob names\n    for blob in client.list_blobs(name_starts_with=prefix):\n        print(blob.name)\n    'ab/9.bak'.removeprefix('ab/').removesuffix('.bak')  # '9'",
+    "solution":"def solve(client, prefix):\n    backups = []\n    for blob in client.list_blobs(name_starts_with=prefix):\n        name = blob.name\n        number = name[len(prefix):-4]\n        if name.endswith('.bak') and number.isdecimal():\n            backups.append((int(number), name))\n    return max(backups, default=(0, None))[1]",
+    "why":"Choosing a numeric maximum ignores both page order and the number of digits in each version.",
+    "cases":[[{"prefix":"save/","pages":[["save/9.bak"],[],["save/10.bak"]]},"save/10.bak"],[{"prefix":"x/","pages":[["x/draft.bak","x/8.txt"]]},null],[{"prefix":"b/","pages":[["b/007.bak","b/3.bak"],["b/10.BAK"]]},"b/007.bak"]]
+  },
+  {
+    "parent":"blob-list","id":"manifests","family":"Pair matching","title":"Find unverified uploads","arg":"client, prefix","adapter":"sdk","level":1,
+    "prompt":"Every .zip blob should have a checksum blob whose name is the full archive name plus '.sha'. Use client.list_blobs with the supplied prefix and read every page. A checksum can arrive before or after its archive.",
+    "output":"Fix the audit. Return the sorted full names of .zip blobs without checksums. Ignore all other files.",
+    "starter":"def solve(client, prefix):\n    blobs = client.list_blobs(name_starts_with=prefix)\n    missing = []\n    for blob in blobs:\n        if blob.name.endswith('.zip'):\n            missing.append(blob.name)\n        elif blob.name.endswith('.sha') and blob.name[:-4] in missing:\n            missing.remove(blob.name[:-4])\n    return sorted(missing)",
+    "hint":"First collect every name across the entire listing. Then check whether each archive has a partner.",
+    "reference":"A pager may span many requests.\n    for blob in client.list_blobs(name_starts_with=prefix):\n        print(blob.name)\nA set lets you check membership without scanning the list again.",
+    "solution":"def solve(client, prefix):\n    names = {b.name for b in client.list_blobs(name_starts_with=prefix)}\n    return sorted(n for n in names if n.endswith('.zip') and n + '.sha' not in names)",
+    "why":"Collecting names before checking pairs makes the order of service responses irrelevant.",
+    "cases":[[{"prefix":"x/","pages":[["x/a.zip.sha"],["x/a.zip","x/b.zip"]]},["x/b.zip"]],[{"prefix":"a/","pages":[["a/z.zip"],[],["a/q.zip","a/z.zip.sha"]]},["a/q.zip"]],[{"prefix":"q","pages":[["q.txt"]]},[]]]
+  },
+  {
+    "parent":"api-items","id":"tickets","family":"Single-use tokens","title":"One ticket, one entry","arg":"","adapter":"api",
+    "prompt":"Return a FastAPI app with POST /scan/{ticket}. The first scan of each ticket must give 200 with JSON {\"admit\": true}; duplicate scans must give 409. Start each new app with no recorded scans.",
+    "output":"Return the app from solve(). Do not start a server.",
+    "hint":"Keep a set inside the app factory, not inside the route.",
+    "reference":"FastAPI route\n    from fastapi import FastAPI, HTTPException\n    app = FastAPI()\n    @app.post('/check/{code}')\n    def check(code: str):\n        raise HTTPException(status_code=409)",
+    "solution":"from fastapi import FastAPI, HTTPException\n\ndef solve():\n    app = FastAPI()\n    scanned = set()\n    @app.post('/scan/{ticket}')\n    def scan(ticket: str):\n        if ticket in scanned:\n            raise HTTPException(409)\n        scanned.add(ticket)\n        return {'admit': True}\n    return app",
+    "why":"Each app instance owns one shared set. The handler rejects tickets it has already processed.",
+    "cases":[[[["POST","/scan/A"],["POST","/scan/A"]],[[200,{"admit":true}],[409,null]]],[[["POST","/scan/A"],["POST","/scan/B"],["POST","/scan/A"]],[[200,{"admit":true}],[200,{"admit":true}],[409,null]]]]
+  },
+  {
+    "parent":"api-items","id":"fuel","family":"Atomic updates","title":"Fix the orbital fuel pump","arg":"","adapter":"api","level":1,
+    "prompt":"Create a FastAPI app. Each ship starts with 10 fuel. POST /burn/{ship}/{units} spends a positive integer amount. Respond with 200 and the remaining balance as a JSON integer. If the balance is insufficient, respond with 409 and leave it unchanged.",
+    "output":"Repair the app factory and return its app. Ship balances must be independent.",
+    "starter":"from fastapi import FastAPI, HTTPException\n\ndef solve():\n    app = FastAPI()\n    balances = {}\n    @app.post('/burn/{ship}/{units}')\n    def burn(ship: str, units: int):\n        balances[ship] = balances.get(ship, 10) - units\n        if balances[ship] < 0:\n            raise HTTPException(409)\n        return balances[ship]\n    return app",
+    "hint":"Validate the proposed balance before committing it.",
+    "reference":"A route can raise HTTPException(409) to reject the request. This does not undo changes to a dictionary.\n    balance = balances.get(ship, 10)",
+    "solution":"from fastapi import FastAPI, HTTPException\n\ndef solve():\n    app = FastAPI()\n    balances = {}\n    @app.post('/burn/{ship}/{units}')\n    def burn(ship: str, units: int):\n        after = balances.get(ship, 10) - units\n        if after < 0:\n            raise HTTPException(409)\n        balances[ship] = after\n        return after\n    return app",
+    "why":"The dictionary changes only after the transaction is known to be valid.",
+    "cases":[[[["POST","/burn/A/12"],["POST","/burn/A/4"]],[[409,null],[200,6]]],[[["POST","/burn/A/10"],["POST","/burn/B/1"],["POST","/burn/A/1"]],[[200,0],[200,9],[409,null]]]]
+  },
+  {
+    "parent":"runs","id":"streak","family":"Longest streak","title":"Keep the combo alive","arg":"hits",
+    "prompt":"Each H scores a hit; each M breaks the combo. hits is a string containing only those two letters.",
+    "output":"Return the longest uninterrupted run of hits. Return 0 for no hits.",
+    "hint":"Track the best run as well as the current one.",
+    "reference":"from itertools import groupby\n    for key, group in groupby('HHM'):\n        print(key, list(group))\nmax([], default=0) handles an empty sequence.",
+    "solution":"from itertools import groupby\n\ndef solve(hits):\n    return max((len(list(g)) for k, g in groupby(hits) if k == 'H'), default=0)",
+    "why":"Only groups of hits contribute to the maximum.",
+    "cases":[["HHMHHH",3],["MMMM",0],["",0],["HHHHMHH",4]]
+  },
+  {
+    "parent":"runs","id":"frames","family":"Grouping events","title":"Splice the film reel","arg":"frames","level":1,
+    "prompt":"Each frame is [scene, seconds]. Merge neighboring frames from the same scene by adding durations. Do not merge scenes separated by other footage.",
+    "output":"Return the edited reel as [scene, total_seconds] pairs in playback order.",
+    "starter":"def solve(frames):\n    totals = {}\n    for scene, seconds in frames:\n        totals[scene] = totals.get(scene, 0) + seconds\n    return list(map(list, totals.items()))",
+    "hint":"Only neighboring scenes belong in the same group.",
+    "reference":"from itertools import groupby\n    for scene, rows in groupby(frames, key=lambda row: row[0]):\n        print(scene, list(rows))",
+    "solution":"from itertools import groupby\n\ndef solve(frames):\n    return [[k, sum(s for _, s in g)] for k, g in groupby(frames, key=lambda row: row[0])]",
+    "why":"Grouping adjacent records preserves a scene that reappears later.",
+    "cases":[[[["A",2],["A",1],["B",5],["A",2]],[["A",3],["B",5],["A",2]]],[[],[]],[[["X",3],["X",0]],[["X",3]]]]
+  },
+  {
+    "parent":"tasks","id":"crew","family":"Multi-key ordering","title":"Draft a space crew","arg":"people",
+    "prompt":"Each record is [name, role, score]. Choose the highest scorer for each role, breaking ties by alphabetically smallest name.",
+    "output":"Return a dictionary mapping roles to selected names.",
+    "hint":"Order records by descending score then ascending name. Keep the first match for each role.",
+    "reference":"sorted(rows, key=lambda r: (-r[2], r[0])) sorts high scores first.\n    chosen.setdefault(role, name)  # keep the first choice",
+    "solution":"def solve(people):\n    chosen = {}\n    for name, role, score in sorted(people, key=lambda r: (-r[2], r[0])):\n        chosen.setdefault(role, name)\n    return chosen",
+    "why":"A consistent ordering gives the winner of every role in one pass through sorted records.",
+    "cases":[[[["Z","pilot",8],["A","pilot",8],["Q","medic",4]],{"pilot":"A","medic":"Q"}],[[],{}],[[["A","tech",2],["B","tech",3]],{"tech":"B"}]]
+  },
+  {
+    "parent":"tasks","id":"cargo","family":"Value semantics","title":"The duplicate cargo charge","arg":"crates","level":1,
+    "prompt":"Each crate is [weight, destination]. The scanner may report the same crate twice. Identical pairs represent the same crate, but crates of equal weight going to different destinations are distinct.",
+    "output":"Repair the value object so solve returns the total weight without duplicates.",
+    "starter":"from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Crate:\n    weight: int\n\ndef solve(crates):\n    cargo = {Crate(w) for w, dest in crates}\n    return sum(c.weight for c in cargo)",
+    "hint":"Which fields define the identity of a crate?",
+    "reference":"@dataclass(frozen=True) creates an immutable record. With hashable fields, a set can use such records as keys. All fields participate in equality by default.",
+    "solution":"from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Crate:\n    weight: int\n    destination: str\n\ndef solve(crates):\n    return sum(c.weight for c in {Crate(*row) for row in crates})",
+    "why":"Both fields belong in the identity. A set of tuples would also work.",
+    "cases":[[[[5,"A"],[5,"A"],[5,"B"]],10],[[],0],[[[2,"a"],[3,"a"]],5]]
+  },
+  {
+    "parent":"readings","id":"ratios","family":"Error classification","title":"Lab sample triage","arg":"samples",
+    "prompt":"Each sample is [a, b]. Convert both values to integers. An invalid conversion counts as 'bad'. Otherwise a zero denominator counts as 'zero'. All remaining pairs count as 'ok'.",
+    "output":"Return a dictionary with all three counts, including zeros.",
+    "hint":"Check conversion errors before checking the denominator.",
+    "reference":"int('x') raises ValueError. int(None) raises TypeError.\n    try:\n        a, b = map(int, row)\n    except (TypeError, ValueError):\n        print('bad')",
+    "solution":"def solve(samples):\n    totals = {'bad': 0, 'zero': 0, 'ok': 0}\n    for row in samples:\n        try:\n            a, b = map(int, row)\n        except (ValueError, TypeError):\n            totals['bad'] += 1\n        else:\n            totals['ok' if b else 'zero'] += 1\n    return totals",
+    "why":"The else block only runs after successful conversion.",
+    "cases":[[[["3","0"],[null,0],[1,2]],{"bad":1,"zero":1,"ok":1}],[[],{"bad":0,"zero":0,"ok":0}],[[["x",0],[1,"00"]],{"bad":1,"zero":1,"ok":0}]]
+  },
+  {
+    "parent":"readings","id":"pin","family":"Range validation","title":"Repair the keypad","arg":"attempts","level":1,
+    "prompt":"An attempt is valid only if it is a string of exactly four ASCII digits. Leading zeros matter. The list can include None or integer values.",
+    "output":"Return the first valid string or None if every attempt is invalid.",
+    "starter":"def solve(attempts):\n    for code in attempts:\n        if len(code) == 4 and code.isdigit():\n            return int(code)",
+    "hint":"Check the type before the length. Some non-ASCII characters count as digits.",
+    "reference":"isinstance(value, str) checks the type.\n    '123'.isascii()  # True\n    '001'.isdigit()  # True",
+    "solution":"def solve(attempts):\n    for code in attempts:\n        if isinstance(code, str) and len(code) == 4 and code.isascii() and code.isdigit():\n            return code\n    return None",
+    "why":"Short-circuit evaluation avoids calling string methods on non-strings.",
+    "cases":[[[null,1234,"0007","1234"],"0007"],[["123"," 123","aaaa"],null],[["１２３４","0042"],"0042"],[[],null]]
+  },
+  {
+    "parent":"query","id":"origin","family":"URL comparison","title":"Which links stay on site?","arg":"data",
+    "prompt":"data is [base_url, links]. All URLs are absolute HTTP or HTTPS. Keep links with the same scheme, hostname and effective port as the base. A missing port is 80 for HTTP and 443 for HTTPS.",
+    "output":"Return the original matching strings, in order. Ignore paths, queries and fragments when comparing.",
+    "hint":"Compare parsed fields rather than string prefixes.",
+    "reference":"from urllib.parse import urlsplit\n    u = urlsplit('https://EXAMPLE.org:443/path')\n    u.hostname  # 'example.org'\n    u.port      # 443",
+    "solution":"from urllib.parse import urlsplit\n\ndef solve(data):\n    def origin(url):\n        u = urlsplit(url)\n        default = 443 if u.scheme == 'https' else 80\n        return u.scheme, u.hostname, default if u.port is None else u.port\n    base, links = data\n    target = origin(base)\n    return [url for url in links if origin(url) == target]",
+    "why":"A hostname is a complete field. A prefix match would accept unrelated hosts.",
+    "cases":[[["https://a.test",["https://A.test:443/x","http://a.test","https://a.test.evil.test"]],["https://A.test:443/x"]],[["http://b.test:80",["http://b.test/p","http://b.test:81"]],["http://b.test/p"]],[["http://a.test",[]],[]]]
+  },
+  {
+    "parent":"query","id":"playlist","family":"Query encoding","title":"Fix the playlist link","arg":"tracks","level":1,
+    "prompt":"Create a query string with one track parameter per title. Preserve order, duplicates and empty titles. Encode spaces as +. Percent-encode special characters such as &, / and +.",
+    "output":"Return the query string with no leading question mark.",
+    "starter":"def solve(tracks):\n    return '&'.join('track=' + t for t in tracks)",
+    "hint":"The library can encode a sequence of key-value pairs without collapsing duplicate keys.",
+    "reference":"from urllib.parse import urlencode\n    urlencode([('q', 'x y'), ('q', '+')])  # 'q=x+y&q=%2B'",
+    "solution":"from urllib.parse import urlencode\n\ndef solve(tracks):\n    return urlencode([('track', t) for t in tracks])",
+    "why":"urlencode handles escaping so a character in a title cannot become a new parameter.",
+    "cases":[[["A & B","C+"],"track=A+%26+B&track=C%2B"],[[],""],[["a/b","","a/b"],"track=a%2Fb&track=&track=a%2Fb"]]
+  },
+  {
+    "parent":"sales","id":"refunds","family":"Grouped filtering","title":"Find the money leaks","arg":"db","adapter":"sqlite",
+    "prompt":"The read-only SQLite table sales(region TEXT, amount INTEGER) contains both sales and refunds. A refund is a negative amount. Identify regions with at least two separate refunds, regardless of net sales.",
+    "output":"Return a sorted list of region names, each once.",
+    "hint":"Filter rows before grouping, then filter groups by their size.",
+    "reference":"WHERE filters rows. GROUP BY combines matching keys. HAVING filters after aggregation.\n    db.execute('SELECT COUNT(*) FROM sales').fetchone()",
+    "solution":"def solve(db):\n    sql = 'SELECT region FROM sales WHERE amount < 0 GROUP BY region HAVING COUNT(*) >= 2 ORDER BY region'\n    return [row[0] for row in db.execute(sql)]",
+    "why":"The size of the filtered group counts refund events, not their total value.",
+    "cases":[[[["A",-1],["A",100],["A",-2],["B",-99]],["A"]],[[],[]],[[["Z",-1],["A",-1],["A",-1],["Z",-2],["B",0]],["A","Z"]]]
+  },
+  {
+    "parent":"sales","id":"runner-up","family":"Distinct ranking","title":"The runner-up prize","arg":"db","adapter":"sqlite","level":1,
+    "prompt":"In the read-only SQLite table sales(region TEXT, amount INTEGER), find the second-largest distinct transaction amount across all regions. Ties for first do not count as second.",
+    "output":"Return the integer, or None if fewer than two distinct amounts exist.",
+    "starter":"def solve(db):\n    return db.execute('SELECT amount FROM sales ORDER BY amount DESC LIMIT 1 OFFSET 1').fetchone()[0]",
+    "hint":"Remove duplicate amounts before applying OFFSET. Handle an empty result.",
+    "reference":"SELECT DISTINCT excludes duplicate rows. fetchone() gives a tuple or None. An aggregate such as MAX produces a single row even for empty input.",
+    "solution":"def solve(db):\n    sql = 'SELECT MAX(amount) FROM sales WHERE amount < (SELECT MAX(amount) FROM sales)'\n    return db.execute(sql).fetchone()[0]",
+    "why":"The inner query finds the best amount. The outer query ignores all ties for that amount.",
+    "cases":[[[["a",8],["b",8],["a",4]],4],[[["a",1]],null],[[],null],[[["z",-1],["x",-4]],-4]]
+  },
+  {
+    "parent":"async-load","id":"fetch-once","family":"Request coalescing","title":"Stop the download stampede","arg":"fetch, keys","adapter":"async","level":1,
+    "prompt":"A regular solve function receives async fetch(key) and a list of keys. Start one concurrent call per DISTINCT key. The output still needs one result for every original position.",
+    "output":"Repair the downloader. Return the list of results in the original order, repeating cached results for duplicate keys.",
+    "starter":"import asyncio\n\ndef solve(fetch, keys):\n    async def load():\n        return await asyncio.gather(*(fetch(k) for k in keys))\n    return asyncio.run(load())",
+    "hint":"Make a list of distinct keys. After gathering results, map each key to its result and rebuild the original order.",
+    "reference":"dict.fromkeys(keys) keeps the first occurrence of each key.\n    dict(zip(['a', 'b'], [1, 2]))  # {'a': 1, 'b': 2}\nasyncio.gather returns results in call order.",
+    "solution":"import asyncio\n\ndef solve(fetch, keys):\n    async def load():\n        unique = list(dict.fromkeys(keys))\n        rows = await asyncio.gather(*(fetch(k) for k in unique))\n        cache = dict(zip(unique, rows))\n        return [cache[k] for k in keys]\n    return asyncio.run(load())",
+    "why":"Request order and response order are different requirements. A lookup table lets repeated positions share the same result.",
+    "cases":[[["a","b","a"],["row:a","row:b","row:a"]],[[],[]],[["x","x","x"],["row:x","row:x","row:x"]],[["z","a","z"],["row:z","row:a","row:z"]]]
+  },
+  {
+    "parent":"async-load","id":"async-errors","family":"Partial success","title":"Keep the fleet online","arg":"fetch, keys","adapter":"async",
+    "prompt":"Keep solve synchronous. Start all fetch(key) calls concurrently, once per input position. Keys starting with ! raise TimeoutError. Keep successful results even when other calls fail.",
+    "output":"Return a dictionary of successful keys and their results. Do not retry or include failed keys.",
+    "hint":"gather can return exceptions as values instead of raising them.",
+    "reference":"import asyncio\n    results = await asyncio.gather(*calls, return_exceptions=True)\nCheck each result using isinstance(value, TimeoutError). Start the async function with asyncio.run.",
+    "solution":"import asyncio\n\ndef solve(fetch, keys):\n    async def load():\n        results = await asyncio.gather(*(fetch(k) for k in keys), return_exceptions=True)\n        return {k: v for k, v in zip(keys, results) if not isinstance(v, TimeoutError)}\n    return asyncio.run(load())",
+    "why":"gather keeps the failed calls in their original positions so successful results still match the right keys.",
+    "cases":[[["a","!lost","b"],{"a":"row:a","b":"row:b"}],[["!a","!b"],{}],[[],{}],[["z","z","!x"],{"z":"row:z"}]]
+  },
+  {
+    "parent":"test-max","id":"trap-range","family":"Boundary testing","title":"Break the range checker","arg":"limit","adapter":"counterexample",
+    "prompt":"A broken validator uses 0 <= x <= limit. The spec says 0 <= x < limit. limit is a positive integer.",
+    "output":"Return any integer x that the validator accepts but the spec rejects. Your function must work for every supplied limit.",
+    "hint":"Which endpoint differs between the two inequalities?",
+    "reference":"An inclusive bound accepts equality; a strict bound does not. Try the nearest values just below, at and above each endpoint.",
+    "solution":"def solve(limit):\n    return limit",
+    "why":"Only the upper endpoint belongs to the inclusive range but not the half-open range.",
+    "cases":[[5,true],[1,true],[101,true]]
+  },
+  {
+    "parent":"test-max","id":"trap-average","family":"Counterexamples","title":"Break the average calculator","arg":"target","adapter":"counterexample","level":1,
+    "prompt":"A buggy grade calculator claims (a + b) // 2 == target means that the exact average equals target. Prove it wrong. target is a positive integer.",
+    "output":"Return any pair [a, b] of nonnegative integers whose floor average is target but whose exact average is different.",
+    "hint":"What happens when an odd sum is divided by two?",
+    "reference":"7 // 2 is 3, but 7 / 2 is 3.5. Find a sum with the right quotient and a nonzero remainder.",
+    "solution":"def solve(target):\n    return [target, target + 1]",
+    "why":"A sum of 2 * target + 1 always leaves a remainder when divided by two.",
+    "cases":[[4,true],[1,true],[37,true]]
+  },
+  {
+    "parent":"bound","id":"radar","family":"Range counting","title":"Radar sweep","arg":"data",
+    "prompt":"data is [sorted_distances, low, high]. Count the signals inside the inclusive distance band [low, high]. Duplicates are separate signals. low is never greater than high.",
+    "output":"Return an integer. Aim for logarithmic time.",
+    "hint":"Find the first index at least low and the first index strictly greater than high.",
+    "reference":"from bisect import bisect_left, bisect_right\n    bisect_left([2, 2], 2)   # 0\n    bisect_right([2, 2], 2)  # 2",
+    "solution":"from bisect import bisect_left, bisect_right\n\ndef solve(data):\n    distances, low, high = data\n    return bisect_right(distances, high) - bisect_left(distances, low)",
+    "why":"The difference between the two boundaries counts the entire band, including ties.",
+    "cases":[[[[1,2,2,5,9],2,5],3],[[[],0,1],0],[[[2,2],2,2],2],[[[-4,1],2,4],0]]
+  },
+  {
+    "parent":"bound","id":"closest","family":"Neighbor search","title":"Find a charging station","arg":"data","level":1,
+    "prompt":"data is [stations, position]. stations is a sorted list of integer locations. Choose the closest station. On equal distance choose the smaller location.",
+    "output":"Fix the navigator. Return a location, not an index. Return None if there are no stations.",
+    "starter":"from bisect import bisect_left\n\ndef solve(data):\n    stations, position = data\n    return stations[bisect_left(stations, position)]",
+    "hint":"The nearest station may lie on either side of the insertion point. Check the endpoints.",
+    "reference":"bisect_left can give len(stations). Slicing past the end of a list is safe. min(values, key=..., default=None) handles an empty collection.",
+    "solution":"from bisect import bisect_left\n\ndef solve(data):\n    stations, position = data\n    i = bisect_left(stations, position)\n    return min(stations[max(0, i-1):i+1], key=lambda x: abs(x-position), default=None)",
+    "why":"Only two neighboring stations can be closest. min keeps the first on a tie, which is the smaller coordinate.",
+    "cases":[[[[2,8],5],2],[[[2,8],10],8],[[[],7],null],[[[0,3,10],-5],0],[[[3,4],4],4]]
+  },
+  {
+    "parent":"lru","id":"gate","family":"Rate limiting","title":"Throttle the ticket queue","arg":"events",
+    "prompt":"Each event is [second, user] in chronological order. Allow at most two requests per user in the last ten seconds. At time t, an acceptance at t-10 has expired. Rejections do not consume capacity.",
+    "output":"Return one boolean per request, in order: True if accepted, False if rejected.",
+    "hint":"Maintain a separate queue of accepted timestamps for each user.",
+    "reference":"from collections import defaultdict, deque\n    times = defaultdict(deque)\n    times['a'].append(1)\n    times['a'].popleft()  # removes the oldest time",
+    "solution":"from collections import defaultdict, deque\n\ndef solve(events):\n    windows = defaultdict(deque)\n    decisions = []\n    for t, user in events:\n        q = windows[user]\n        while q and q[0] <= t - 10:\n            q.popleft()\n        allowed = len(q) < 2\n        decisions.append(allowed)\n        if allowed:\n            q.append(t)\n    return decisions",
+    "why":"Each accepted time is enqueued and expired once. Rejected requests never enter the window.",
+    "cases":[[[[0,"a"],[1,"a"],[2,"a"],[10,"a"]],[true,true,false,true]],[[[0,"a"],[0,"a"],[0,"b"],[3,"a"],[10,"a"],[10,"a"]],[true,true,true,false,true,true]],[[],[]]]
+  },
+  {
+    "parent":"lru","id":"tabs","family":"Recency ordering","title":"Restore browser tabs","arg":"events","level":1,
+    "prompt":"Each event is [action, tab]. Action 'visit' opens a tab or moves it to most recent. Action 'close' removes it if present. Initially no tabs are open.",
+    "output":"Repair the tab switcher. Return open tab names from most to least recently visited, without duplicates.",
+    "starter":"def solve(events):\n    tabs = {}\n    for action, tab in events:\n        if action == 'visit':\n            tabs[tab] = True\n        else:\n            tabs.pop(tab, None)\n    return list(reversed(tabs))",
+    "hint":"Reassigning an existing dictionary entry does not move it.",
+    "reference":"from collections import OrderedDict\n    tabs = OrderedDict(a=1, b=2)\n    tabs.move_to_end('a')\n    list(reversed(tabs))  # ['a', 'b']",
+    "solution":"from collections import OrderedDict\n\ndef solve(events):\n    tabs = OrderedDict()\n    for action, tab in events:\n        if action == 'visit':\n            tabs[tab] = True\n            tabs.move_to_end(tab)\n        else:\n            tabs.pop(tab, None)\n    return list(reversed(tabs))",
+    "why":"Explicitly moving a tab updates recency independently of its original insertion time.",
+    "cases":[[[["visit","A"],["visit","B"],["visit","A"]],["A","B"]],[[["close","A"],["visit","B"],["close","B"]],[]],[[],[]]]
+  },
+  {
+    "parent":"clean-labels","id":"vote","family":"Majority detection","title":"Choose the next destination","arg":"ballots","level":1,
+    "prompt":"Each string is a vote for a destination. Ignore blank votes. Trim outer whitespace and lowercase the remaining names. A winner needs strictly more than half of the valid votes.",
+    "output":"Return the normalized winner's name or None if there is no majority.",
+    "hint":"Being the most popular is not enough. Compare twice the leader's count with the valid vote count.",
+    "reference":"from collections import Counter\n    Counter('aab').most_common(1)  # [('a', 2)]\n    '  Mars '.strip().lower()  # 'mars'",
+    "solution":"from collections import Counter\n\ndef solve(ballots):\n    votes = [b.strip().lower() for b in ballots if b.strip()]\n    if not votes:\n        return None\n    name, count = Counter(votes).most_common(1)[0]\n    return name if count * 2 > len(votes) else None",
+    "why":"Removing blank ballots first ensures they do not increase the number of votes needed to win.",
+    "cases":[[[" Mars ","mars","Io","  "],"mars"],[["A","b","a","c"],null],[[" ",""],null],[["Io"],"io"]]
+  },
+  {
+    "parent":"query","id":"signature","family":"Canonical query","title":"Compare two search links","arg":"urls","level":2,
+    "prompt":"Two absolute URLs count as equivalent if they have the same decoded query keys and the same multiset of values for each key. Ignore the host, path, fragment and parameter order. Keep blank values and duplicates.",
+    "output":"Return True if the two URLs are equivalent, otherwise False.",
+    "hint":"Sort each list of values, not the raw URL. Remember to keep blanks.",
+    "reference":"from urllib.parse import urlsplit, parse_qs\n    parse_qs('x=&x=1', keep_blank_values=True)  # {'x': ['', '1']}\nDictionary equality ignores key order, but list equality is order-sensitive.",
+    "solution":"from urllib.parse import urlsplit, parse_qs\n\ndef solve(urls):\n    def normalize(url):\n        params = parse_qs(urlsplit(url).query, keep_blank_values=True)\n        return {k: sorted(v) for k, v in params.items()}\n    return normalize(urls[0]) == normalize(urls[1])",
+    "why":"Decoding before comparison treats equivalent encodings alike. Sorting the values preserves repeated parameters.",
+    "cases":[[["https://x.test?a=2&a=1","https://y.test?a=1&a=2"],true],[["https://a.test?q=","https://a.test"],false],[["https://x.test?a=2&a=2","https://x.test?a=2"],false],[["https://x.test?a=a+b","https://x.test?a=a%20b"],true]]
+  }
+]
